@@ -1,0 +1,36 @@
+[bar]
+height = 34
+reserve_space = true
+always_on_top = true
+blur = true
+
+[theme]
+background = "#18181C9E"
+border = "#FFFFFF16"
+surface_hover = "#FFFFFF14"
+surface_active = "#FFFFFF22"
+text = "#FFFFFFEB"
+text_muted = "#9498A4FF"
+accent = "#4CC2FFFF"
+accent_text = "#000000FF"
+ui_font = "Segoe UI Variable"
+icon_font = "Segoe Fluent Icons"
+
+[clock]
+use_24h = true
+show_date_on_click = true
+
+[widgets]
+home = true
+virtual_desktops = false
+active_window = true
+clock = true
+media = true
+bluetooth = true
+bluetooth_max_icons = 4
+wifi = true
+volume = true
+power_menu = true
+active_window_max_len = 44
+media_max_len = 28
+file_manager_path = "explorer.exe"
