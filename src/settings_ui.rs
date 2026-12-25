@@ -14,9 +14,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-    GetWindowLongPtrW, HCURSOR, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, LoadCursorW,
-    PostMessageW, RegisterClassExW, SW_SHOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+    BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    GWLP_USERDATA, GetWindowLongPtrW, HCURSOR, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, LoadCursorW, PostMessageW, RegisterClassExW, SW_SHOW, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
     WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP, WS_VISIBLE,
 };
@@ -31,14 +32,16 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const SETTINGS_CLASS: PCWSTR = w!("LightPieSettingsClass");
 
 const LOGICAL_W: f32 = 664.0;
-const LOGICAL_H: f32 = 476.0;
-const TITLEBAR_H: f32 = 44.0;
-const SIDEBAR_W: f32 = 166.0;
+const LOGICAL_H: f32 = 486.0;
+const TITLEBAR_H: f32 = 40.0;
+const SIDEBAR_W: f32 = 164.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
     Bar,
+    Dock,
+    Monitor,
     Items,
 }
 
@@ -70,6 +73,18 @@ pub enum SettingAction {
     OpenConfigFile = 23,
     ReloadConfig = 24,
     QuitApp = 25,
+    ToggleDockEnabled = 26,
+    ToggleDockMagnify = 27,
+    ToggleDockAutoHide = 28,
+    ToggleHideTaskbar = 29,
+    SetDockSize36 = 30,
+    SetDockSize40 = 31,
+    SetDockSize46 = 32,
+    ToggleMonitorWidget = 33,
+    ToggleReplaceTaskmgr = 34,
+    OpenSystemMonitor = 35,
+    ResetWidgetPosition = 36,
+    ToggleDockLeftIsland = 37,
 }
 
 impl SettingAction {
@@ -100,6 +115,18 @@ impl SettingAction {
             23 => Self::OpenConfigFile,
             24 => Self::ReloadConfig,
             25 => Self::QuitApp,
+            26 => Self::ToggleDockEnabled,
+            27 => Self::ToggleDockMagnify,
+            28 => Self::ToggleDockAutoHide,
+            29 => Self::ToggleHideTaskbar,
+            30 => Self::SetDockSize36,
+            31 => Self::SetDockSize40,
+            32 => Self::SetDockSize46,
+            33 => Self::ToggleMonitorWidget,
+            34 => Self::ToggleReplaceTaskmgr,
+            35 => Self::OpenSystemMonitor,
+            36 => Self::ResetWidgetPosition,
+            37 => Self::ToggleDockLeftIsland,
             _ => return None,
         })
     }
@@ -128,30 +155,26 @@ impl HitBox {
 }
 
 struct FontSet {
-    brand: HFONT,
+    title: HFONT,
     heading: HFONT,
-    section: HFONT,
     ui_med: HFONT,
     ui_semi: HFONT,
     ui_sm: HFONT,
     icon: HFONT,
     icon_sm: HFONT,
-    icon_lg: HFONT,
 }
 
 impl FontSet {
     fn create(dpi: u32) -> Self {
         let s = dpi.max(96) as f32 / 96.0;
         Self {
-            brand: make_font("Segoe UI Variable Text Semibold", 14.0, s, FW_SEMIBOLD.0 as i32),
-            heading: make_font("Segoe UI Variable Text Semibold", 17.5, s, FW_SEMIBOLD.0 as i32),
-            section: make_font("Segoe UI Variable Text Semibold", 10.5, s, FW_SEMIBOLD.0 as i32),
+            title: make_font("Segoe UI Variable Text", 13.0, s, FW_MEDIUM.0 as i32),
+            heading: make_font("Segoe UI Variable Text Semibold", 16.5, s, FW_SEMIBOLD.0 as i32),
             ui_med: make_font("Segoe UI Variable Text", 12.0, s, FW_MEDIUM.0 as i32),
             ui_semi: make_font("Segoe UI Variable Text Semibold", 12.0, s, FW_SEMIBOLD.0 as i32),
             ui_sm: make_font("Segoe UI Variable Text", 11.0, s, FW_NORMAL.0 as i32),
             icon: make_font("Segoe Fluent Icons", 14.0, s, FW_NORMAL.0 as i32),
             icon_sm: make_font("Segoe Fluent Icons", 11.5, s, FW_NORMAL.0 as i32),
-            icon_lg: make_font("Segoe Fluent Icons", 19.0, s, FW_NORMAL.0 as i32),
         }
     }
 }
@@ -160,15 +183,13 @@ impl Drop for FontSet {
     fn drop(&mut self) {
         unsafe {
             for f in [
-                self.brand,
+                self.title,
                 self.heading,
-                self.section,
                 self.ui_med,
                 self.ui_semi,
                 self.ui_sm,
                 self.icon,
                 self.icon_sm,
-                self.icon_lg,
             ] {
                 if !f.0.is_null() {
                     let _ = DeleteObject(HGDIOBJ(f.0));
@@ -221,10 +242,7 @@ pub fn open_or_focus_settings(
     sys: SystemStatus,
 ) {
     if let Some(h) = *existing {
-        unsafe {
-            let _ = ShowWindow(h, SW_SHOW);
-            let _ = SetForegroundWindow(h);
-        }
+        bring_settings_to_front(h);
         sync_settings_window(*existing, cfg, sys);
         return;
     }
@@ -257,7 +275,6 @@ pub fn open_or_focus_settings(
         return;
     };
 
-    // Translucent dark glass backdrop matching the status bar
     unsafe {
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(
@@ -273,7 +290,7 @@ pub fn open_or_focus_settings(
             &corner as *const _ as *const _,
             std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-        let border_bgr: u32 = 0x003A_3532;
+        let border_bgr: u32 = 0x002E_2E32;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
@@ -288,8 +305,8 @@ pub fn open_or_focus_settings(
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
-    // ABGR 0xBA181514 -> dark frosted translucent glass (#141518BA)
-    apply_acrylic(hwnd, true, 0xBA18_1514);
+    // Matches RustyFiles look.json dark neutral frosted glass
+    apply_acrylic(hwnd, true, 0xCC18_181A);
 
     let Ok(mut state) = SettingsWinState::new(
         bar_hwnd,
@@ -310,11 +327,36 @@ pub fn open_or_focus_settings(
 
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(Box::new(state)) as isize);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
+    bring_settings_to_front(hwnd);
     *existing = Some(hwnd);
+}
+
+fn bring_settings_to_front(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+    }
 }
 
 pub fn sync_settings_window(hwnd_opt: Option<HWND>, cfg: &Config, sys: SystemStatus) {
@@ -379,38 +421,34 @@ impl SettingsWinState {
         let scale = self.dpi.max(96) as f32 / 96.0;
         self.hitboxes.clear();
 
-        // Translucent glass palette over native DWM acrylic blur
-        let bg_side = Rgba::from_u32(0x0A0C1258);
-        let bg_card = Rgba::from_u32(0xFFFFFF0D);
-        let bg_hover = Rgba::from_u32(0xFFFFFF16);
-        let border = Rgba::from_u32(0xFFFFFF18);
-        let text = Rgba::from_u32(0xF5F7FAFF);
-        let muted = Rgba::from_u32(0xA6AEBDFF);
+        // Neutral dark glass palette matching RustyFiles look.json + Argus (no dots, no badges)
+        let bg_side = Rgba::from_u32(0x14141664);
+        let bg_row = Rgba::from_u32(0xFFFFFF0A);
+        let bg_hover = Rgba::from_u32(0xFFFFFF12);
+        let bg_sel = Rgba::from_u32(0xFFFFFF18);
+        let divider = Rgba::from_u32(0xFFFFFF14);
+        let text = Rgba::from_u32(0xFFFFFFF0);
+        let muted = Rgba::from_u32(0xFFFFFF9E);
         let accent = Rgba::from_u32(0x4CC2FFFF);
-        let accent_txt = Rgba::from_u32(0x080A0FFF);
-        let emerald = Rgba::from_u32(0x3CCB7FFF);
-        let amber = Rgba::from_u32(0xF5B74FFF);
-        let danger = Rgba::from_u32(0xFF6B6BFF);
+        let accent_txt = Rgba::from_u32(0x000000E6);
+        let danger = Rgba::from_u32(0xFF99A4FF);
 
-        // Clear to transparent so DWM acrylic blur fills the window
         self.canvas.clear(0x0000_0000);
 
-        // Translucent sidebar + subtle glass dividers
-        self.canvas.fill_rect(0.0, 0.0, SIDEBAR_W, LOGICAL_H, bg_side, scale);
         self.canvas
-            .fill_rect(SIDEBAR_W, 0.0, SIDEBAR_W + 1.0, LOGICAL_H, border, scale);
+            .fill_rect(0.0, 0.0, SIDEBAR_W, LOGICAL_H, bg_side, scale);
         self.canvas
-            .fill_rect(0.0, TITLEBAR_H, LOGICAL_W, TITLEBAR_H + 1.0, border, scale);
+            .fill_rect(SIDEBAR_W, 0.0, SIDEBAR_W + 1.0, LOGICAL_H, divider, scale);
+        self.canvas
+            .fill_rect(0.0, TITLEBAR_H, LOGICAL_W, TITLEBAR_H + 1.0, divider, scale);
 
-        // Titlebar
-        self.canvas
-            .fill_rounded_rect(18.0, 17.0, 28.0, 27.0, 5.0, accent, scale);
+        // Plain titlebar (no colored dot, no status pill badge)
         self.canvas.draw_text(
             "Light Pie",
-            self.fonts.brand,
-            36.0,
+            self.fonts.title,
+            16.0,
             0.0,
-            110.0,
+            140.0,
             TITLEBAR_H,
             text,
             false,
@@ -420,13 +458,12 @@ impl SettingsWinState {
 
         let close_l = LOGICAL_W - 42.0;
         if self.hovered == Some(Hit::Close) {
-            self.canvas.fill_rounded_rect(
+            self.canvas.fill_rect(
                 close_l,
-                8.0,
-                LOGICAL_W - 10.0,
-                36.0,
-                6.0,
-                Rgba::from_u32(0xE81123CC),
+                0.0,
+                LOGICAL_W,
+                TITLEBAR_H,
+                Rgba::from_u32(0xC42B1CFF),
                 scale,
             );
         }
@@ -434,9 +471,9 @@ impl SettingsWinState {
             "\u{E711}",
             self.fonts.icon_sm,
             close_l,
-            8.0,
-            32.0,
-            28.0,
+            0.0,
+            42.0,
+            TITLEBAR_H,
             text,
             true,
             false,
@@ -445,71 +482,40 @@ impl SettingsWinState {
         self.hitboxes.push(HitBox {
             id: Hit::Close,
             left: close_l,
-            top: 8.0,
-            right: LOGICAL_W - 10.0,
-            bottom: 36.0,
+            top: 0.0,
+            right: LOGICAL_W,
+            bottom: TITLEBAR_H,
         });
 
-        let (badge_txt, badge_fg, badge_bg) = if self.sys.is_elevated {
-            ("ADMIN", emerald, Rgba::from_u32(0x3CCB7F26))
-        } else {
-            ("STANDARD", amber, Rgba::from_u32(0xF5B74F26))
-        };
-        let bw = self.canvas.measure_text(badge_txt, self.fonts.section, scale) + 24.0;
-        let bx0 = close_l - bw - 10.0;
-        self.canvas
-            .fill_rounded_rect(bx0, 12.0, bx0 + bw, 32.0, 10.0, badge_bg, scale);
-        self.canvas
-            .fill_rounded_rect(bx0 + 8.0, 19.0, bx0 + 14.0, 25.0, 3.0, badge_fg, scale);
-        self.canvas.draw_text(
-            badge_txt,
-            self.fonts.section,
-            bx0 + 16.0,
-            12.0,
-            bw - 20.0,
-            20.0,
-            badge_fg,
-            true,
-            false,
-            scale,
-        );
-
-        // Sidebar tabs
+        // Clean sidebar navigation (subtle selection fill, no vertical colored stripe)
         let tabs = [
             (SettingsTab::General, "\u{E713}", "General"),
             (SettingsTab::Bar, "\u{E771}", "Bar"),
-            (SettingsTab::Items, "\u{E74C}", "Items"),
+            (SettingsTab::Dock, "\u{E737}", "Dock"),
+            (SettingsTab::Monitor, "\u{E9D9}", "Monitor"),
+            (SettingsTab::Items, "\u{E74C}", "Bar Items"),
         ];
-        let mut ty = TITLEBAR_H + 16.0;
+        let mut ty = TITLEBAR_H + 12.0;
         for (t, icon, label) in tabs {
             let active = self.tab == t;
             let hov = self.hovered == Some(Hit::Tab(t));
-            let row_l = 10.0;
-            let row_r = SIDEBAR_W - 10.0;
+            let row_l = 8.0;
+            let row_r = SIDEBAR_W - 8.0;
             if active {
-                self.canvas.fill_rounded_rect(
-                    row_l,
-                    ty,
-                    row_r,
-                    ty + 36.0,
-                    7.0,
-                    Rgba::from_u32(0xFFFFFF18),
-                    scale,
-                );
                 self.canvas
-                    .fill_rounded_rect(row_l + 2.0, ty + 8.0, row_l + 5.0, ty + 28.0, 1.5, accent, scale);
+                    .fill_rounded_rect(row_l, ty, row_r, ty + 34.0, 6.0, bg_sel, scale);
             } else if hov {
                 self.canvas
-                    .fill_rounded_rect(row_l, ty, row_r, ty + 36.0, 7.0, bg_hover, scale);
+                    .fill_rounded_rect(row_l, ty, row_r, ty + 34.0, 6.0, bg_hover, scale);
             }
             self.canvas.draw_text(
                 icon,
                 self.fonts.icon,
-                row_l + 12.0,
+                row_l + 10.0,
                 ty,
                 20.0,
-                36.0,
-                if active { accent } else { muted },
+                34.0,
+                if active { text } else { muted },
                 true,
                 false,
                 scale,
@@ -521,10 +527,10 @@ impl SettingsWinState {
                 } else {
                     self.fonts.ui_med
                 },
-                row_l + 38.0,
+                row_l + 36.0,
                 ty,
-                100.0,
-                36.0,
+                104.0,
+                34.0,
                 if active { text } else { muted },
                 false,
                 false,
@@ -535,43 +541,40 @@ impl SettingsWinState {
                 left: row_l,
                 top: ty,
                 right: row_r,
-                bottom: ty + 36.0,
+                bottom: ty + 34.0,
             });
-            ty += 42.0;
+            ty += 38.0;
         }
 
-        // Bottom sidebar actions
-        let foot_y = LOGICAL_H - 86.0;
+        // Bottom sidebar utilities
+        let foot_y = LOGICAL_H - 82.0;
         self.canvas
-            .fill_rect(14.0, foot_y, SIDEBAR_W - 14.0, foot_y + 1.0, border, scale);
+            .fill_rect(12.0, foot_y, SIDEBAR_W - 12.0, foot_y + 1.0, divider, scale);
         self.draw_button(
-            12.0,
+            10.0,
             foot_y + 10.0,
-            SIDEBAR_W - 12.0,
-            foot_y + 38.0,
-            Some("\u{E8E5}"),
-            "Edit config",
+            SIDEBAR_W - 10.0,
+            foot_y + 36.0,
+            "Open config",
             Hit::Action(SettingAction::OpenConfigFile),
-            bg_card,
-            border,
+            bg_row,
+            divider,
             text,
             scale,
         );
         self.draw_button(
-            12.0,
-            foot_y + 44.0,
-            SIDEBAR_W - 12.0,
-            foot_y + 72.0,
-            Some("\u{E7E8}"),
+            10.0,
+            foot_y + 42.0,
+            SIDEBAR_W - 10.0,
+            foot_y + 68.0,
             "Quit",
             Hit::Action(SettingAction::QuitApp),
-            Rgba::from_u32(0xFF6B6B1E),
-            Rgba::from_u32(0xFF6B6B44),
+            bg_row,
+            divider,
             danger,
             scale,
         );
 
-        // Content area
         let cx = SIDEBAR_W + 24.0;
         let cw = LOGICAL_W - SIDEBAR_W - 48.0;
         let cy = TITLEBAR_H + 18.0;
@@ -590,182 +593,76 @@ impl SettingsWinState {
                     false,
                     scale,
                 );
-                self.canvas.draw_text(
-                    "Startup, permissions, and fullscreen behavior.",
-                    self.fonts.ui_sm,
-                    cx,
-                    cy + 25.0,
-                    cw,
-                    16.0,
-                    muted,
-                    false,
-                    false,
-                    scale,
-                );
 
-                // Admin card
-                let c1_y = cy + 54.0;
-                let c1_h = 78.0;
-                let bcol = if self.sys.is_elevated {
-                    Rgba::from_u32(0x3CCB7F50)
-                } else {
-                    Rgba::from_u32(0xF5B74F50)
-                };
-                self.canvas
-                    .fill_rounded_rect(cx, c1_y, cx + cw, c1_y + c1_h, 9.0, bg_card, scale);
-                self.canvas
-                    .stroke_rounded_rect(cx, c1_y, cx + cw, c1_y + c1_h, 9.0, 1.0, bcol, scale);
+                let list_y = cy + 36.0;
+                let row_h = 54.0;
+                self.draw_list_frame(cx, list_y, cw, row_h * 4.0, bg_row, divider, scale);
 
-                let (sh_bg, sh_fg) = if self.sys.is_elevated {
-                    (Rgba::from_u32(0x3CCB7F28), emerald)
-                } else {
-                    (Rgba::from_u32(0xF5B74F28), amber)
-                };
-                self.canvas
-                    .fill_rounded_rect(cx + 14.0, c1_y + 18.0, cx + 54.0, c1_y + 58.0, 20.0, sh_bg, scale);
+                // Row 0: Administrator privileges (plain row, no shield hero card)
                 self.canvas.draw_text(
-                    "\u{E83D}",
-                    self.fonts.icon_lg,
+                    "Administrator",
+                    self.fonts.ui_med,
                     cx + 14.0,
-                    c1_y + 18.0,
-                    40.0,
-                    40.0,
-                    sh_fg,
-                    true,
-                    false,
-                    scale,
-                );
-
-                let (p_title, p_line1, p_line2) = if self.sys.is_elevated {
-                    (
-                        "Running as administrator",
-                        "Can read elevated window titles and send",
-                        "media or system actions over admin apps.",
-                    )
-                } else {
-                    (
-                        "Standard permissions",
-                        "Allow admin access so Light Pie works over",
-                        "elevated apps and starts without UAC.",
-                    )
-                };
-                self.canvas.draw_text(
-                    p_title,
-                    self.fonts.ui_semi,
-                    cx + 66.0,
-                    c1_y + 13.0,
-                    cw - 205.0,
+                    list_y + 10.0,
+                    220.0,
                     18.0,
                     text,
                     false,
-                    true,
+                    false,
                     scale,
                 );
                 self.canvas.draw_text(
-                    p_line1,
+                    if self.sys.is_elevated {
+                        "Running elevated"
+                    } else {
+                        "Needed for admin windows and Task Manager hook"
+                    },
                     self.fonts.ui_sm,
-                    cx + 66.0,
-                    c1_y + 34.0,
-                    cw - 205.0,
+                    cx + 14.0,
+                    list_y + 29.0,
+                    cw - 140.0,
                     16.0,
                     muted,
                     false,
                     true,
                     scale,
                 );
-                self.canvas.draw_text(
-                    p_line2,
-                    self.fonts.ui_sm,
-                    cx + 66.0,
-                    c1_y + 49.0,
-                    cw - 205.0,
-                    16.0,
-                    muted,
-                    false,
-                    true,
-                    scale,
-                );
-
                 if self.sys.is_elevated {
-                    self.canvas.fill_rounded_rect(
-                        cx + cw - 108.0,
-                        c1_y + 24.0,
-                        cx + cw - 14.0,
-                        c1_y + 54.0,
-                        7.0,
-                        Rgba::from_u32(0x3CCB7F26),
-                        scale,
-                    );
                     self.canvas.draw_text(
-                        "\u{E73E}",
-                        self.fonts.icon_sm,
-                        cx + cw - 100.0,
-                        c1_y + 24.0,
-                        16.0,
-                        30.0,
-                        emerald,
+                        "Active",
+                        self.fonts.ui_sm,
+                        cx + cw - 70.0,
+                        list_y,
+                        56.0,
+                        row_h,
+                        muted,
                         true,
-                        false,
-                        scale,
-                    );
-                    self.canvas.draw_text(
-                        "Enabled",
-                        self.fonts.ui_semi,
-                        cx + cw - 80.0,
-                        c1_y + 24.0,
-                        60.0,
-                        30.0,
-                        emerald,
-                        false,
                         false,
                         scale,
                     );
                 } else {
                     self.draw_button(
-                        cx + cw - 126.0,
-                        c1_y + 23.0,
+                        cx + cw - 122.0,
+                        list_y + 13.0,
                         cx + cw - 14.0,
-                        c1_y + 55.0,
-                        Some("\u{E83D}"),
-                        "Run as admin",
+                        list_y + 41.0,
+                        "Restart admin",
                         Hit::Action(SettingAction::EnableAdminNow),
-                        accent,
-                        accent,
-                        accent_txt,
+                        bg_sel,
+                        divider,
+                        text,
                         scale,
                     );
                 }
 
-                // Startup & behavior card
-                let list_y = c1_y + c1_h + 18.0;
-                let row_h = 56.0;
-                self.canvas.fill_rounded_rect(
-                    cx,
-                    list_y,
-                    cx + cw,
-                    list_y + row_h * 3.0,
-                    9.0,
-                    bg_card,
-                    scale,
-                );
-                self.canvas.stroke_rounded_rect(
-                    cx,
-                    list_y,
-                    cx + cw,
-                    list_y + row_h * 3.0,
-                    9.0,
-                    1.0,
-                    border,
-                    scale,
-                );
-
+                self.draw_divider(cx, list_y + row_h, cw, divider, scale);
                 self.draw_toggle_row(
                     cx,
-                    list_y,
+                    list_y + row_h,
                     cw,
                     row_h,
                     "Start with Windows",
-                    "Launch Light Pie automatically when you sign in",
+                    "Launch automatically at sign-in",
                     self.sys.start_at_boot,
                     Hit::Action(SettingAction::ToggleStartAtBoot),
                     text,
@@ -774,21 +671,14 @@ impl SettingsWinState {
                     bg_hover,
                     scale,
                 );
-                self.canvas.fill_rect(
-                    cx + 14.0,
-                    list_y + row_h,
-                    cx + cw - 14.0,
-                    list_y + row_h + 1.0,
-                    border,
-                    scale,
-                );
+                self.draw_divider(cx, list_y + row_h * 2.0, cw, divider, scale);
                 self.draw_toggle_row(
                     cx,
-                    list_y + row_h,
+                    list_y + row_h * 2.0,
                     cw,
                     row_h,
-                    "Start as administrator",
-                    "Launches elevated on login without a UAC prompt",
+                    "Start elevated",
+                    "Skip the UAC prompt on login",
                     self.sys.admin_at_boot,
                     Hit::Action(SettingAction::ToggleAdminAtBoot),
                     text,
@@ -797,21 +687,14 @@ impl SettingsWinState {
                     bg_hover,
                     scale,
                 );
-                self.canvas.fill_rect(
-                    cx + 14.0,
-                    list_y + row_h * 2.0,
-                    cx + cw - 14.0,
-                    list_y + row_h * 2.0 + 1.0,
-                    border,
-                    scale,
-                );
+                self.draw_divider(cx, list_y + row_h * 3.0, cw, divider, scale);
                 self.draw_toggle_row(
                     cx,
-                    list_y + row_h * 2.0,
+                    list_y + row_h * 3.0,
                     cw,
                     row_h,
                     "Keep bar on top",
-                    "Hides during fullscreen video and games, then returns automatically",
+                    "Auto-hides in fullscreen",
                     self.cfg.bar.always_on_top,
                     Hit::Action(SettingAction::ToggleAlwaysOnTop),
                     text,
@@ -821,17 +704,16 @@ impl SettingsWinState {
                     scale,
                 );
 
-                let reload_y = list_y + row_h * 3.0 + 16.0;
+                let reload_y = list_y + row_h * 4.0 + 16.0;
                 self.draw_button(
                     cx,
                     reload_y,
-                    cx + 140.0,
-                    reload_y + 34.0,
-                    Some("\u{E72C}"),
+                    cx + 124.0,
+                    reload_y + 32.0,
                     "Reload config",
                     Hit::Action(SettingAction::ReloadConfig),
-                    bg_card,
-                    border,
+                    bg_row,
+                    divider,
                     text,
                     scale,
                 );
@@ -850,48 +732,18 @@ impl SettingsWinState {
                     false,
                     scale,
                 );
-                self.canvas.draw_text(
-                    "Glass blur, size, and clock format.",
-                    self.fonts.ui_sm,
-                    cx,
-                    cy + 25.0,
-                    cw,
-                    16.0,
-                    muted,
-                    false,
-                    false,
-                    scale,
-                );
 
-                let list_y = cy + 56.0;
-                let row_h = 56.0;
-                self.canvas.fill_rounded_rect(
-                    cx,
-                    list_y,
-                    cx + cw,
-                    list_y + row_h * 3.0,
-                    9.0,
-                    bg_card,
-                    scale,
-                );
-                self.canvas.stroke_rounded_rect(
-                    cx,
-                    list_y,
-                    cx + cw,
-                    list_y + row_h * 3.0,
-                    9.0,
-                    1.0,
-                    border,
-                    scale,
-                );
+                let list_y = cy + 36.0;
+                let row_h = 54.0;
+                self.draw_list_frame(cx, list_y, cw, row_h * 3.0, bg_row, divider, scale);
 
                 self.draw_toggle_row(
                     cx,
                     list_y,
                     cw,
                     row_h,
-                    "Glass blur",
-                    "Translucent backdrop behind the status bar",
+                    "Translucent blur",
+                    "Acrylic backdrop behind the top bar",
                     self.cfg.bar.blur,
                     Hit::Action(SettingAction::ToggleBlur),
                     text,
@@ -900,37 +752,17 @@ impl SettingsWinState {
                     bg_hover,
                     scale,
                 );
-                self.canvas.fill_rect(
-                    cx + 14.0,
-                    list_y + row_h,
-                    cx + cw - 14.0,
-                    list_y + row_h + 1.0,
-                    border,
-                    scale,
-                );
+                self.draw_divider(cx, list_y + row_h, cw, divider, scale);
 
-                // Bar height selector
                 let hy = list_y + row_h;
                 self.canvas.draw_text(
-                    "Bar height",
+                    "Height",
                     self.fonts.ui_med,
-                    cx + 16.0,
-                    hy + 10.0,
-                    200.0,
-                    18.0,
+                    cx + 14.0,
+                    hy,
+                    140.0,
+                    row_h,
                     text,
-                    false,
-                    false,
-                    scale,
-                );
-                self.canvas.draw_text(
-                    "Scales automatically with your display DPI",
-                    self.fonts.ui_sm,
-                    cx + 16.0,
-                    hy + 30.0,
-                    240.0,
-                    16.0,
-                    muted,
                     false,
                     false,
                     scale,
@@ -941,66 +773,251 @@ impl SettingsWinState {
                     (38u32, "38", SettingAction::SetHeight38),
                     (42u32, "42", SettingAction::SetHeight42),
                 ];
-                let mut sx = cx + cw - 16.0 - 4.0 * 38.0 - 3.0 * 6.0;
+                let mut sx = cx + cw - 14.0 - 4.0 * 38.0 - 3.0 * 6.0;
                 for (val, lbl, act) in heights {
-                    let active = self.cfg.bar.height == val;
-                    let hit = Hit::Action(act);
-                    let bg = if active {
-                        accent
-                    } else if self.hovered == Some(hit) {
-                        Rgba::from_u32(0xFFFFFF22)
-                    } else {
-                        Rgba::from_u32(0xFFFFFF10)
-                    };
-                    self.canvas
-                        .fill_rounded_rect(sx, hy + 14.0, sx + 38.0, hy + 42.0, 6.0, bg, scale);
-                    self.canvas.draw_text(
-                        lbl,
-                        if active {
-                            self.fonts.ui_semi
-                        } else {
-                            self.fonts.ui_med
-                        },
+                    self.draw_segment_btn(
                         sx,
-                        hy + 14.0,
+                        hy + 13.0,
                         38.0,
                         28.0,
-                        if active { accent_txt } else { text },
-                        true,
-                        false,
+                        lbl,
+                        self.cfg.bar.height == val,
+                        Hit::Action(act),
+                        accent,
+                        accent_txt,
+                        text,
                         scale,
                     );
-                    self.hitboxes.push(HitBox {
-                        id: hit,
-                        left: sx,
-                        top: hy + 14.0,
-                        right: sx + 38.0,
-                        bottom: hy + 42.0,
-                    });
                     sx += 44.0;
                 }
 
-                self.canvas.fill_rect(
-                    cx + 14.0,
-                    list_y + row_h * 2.0,
-                    cx + cw - 14.0,
-                    list_y + row_h * 2.0 + 1.0,
-                    border,
-                    scale,
-                );
+                self.draw_divider(cx, list_y + row_h * 2.0, cw, divider, scale);
                 self.draw_toggle_row(
                     cx,
                     list_y + row_h * 2.0,
                     cw,
                     row_h,
                     "24-hour clock",
-                    "Click the clock on the bar to toggle the full date",
+                    "Click clock to show date",
                     self.cfg.clock.use_24h,
                     Hit::Action(SettingAction::Toggle24h),
                     text,
                     muted,
                     accent,
                     bg_hover,
+                    scale,
+                );
+            }
+
+            SettingsTab::Dock => {
+                self.canvas.draw_text(
+                    "Dock",
+                    self.fonts.heading,
+                    cx,
+                    cy,
+                    cw,
+                    24.0,
+                    text,
+                    false,
+                    false,
+                    scale,
+                );
+
+                let list_y = cy + 36.0;
+                let row_h = 52.0;
+                self.draw_list_frame(cx, list_y, cw, row_h * 5.0, bg_row, divider, scale);
+
+                self.draw_toggle_row(
+                    cx,
+                    list_y,
+                    cw,
+                    row_h,
+                    "Show bottom dock",
+                    "Pinned and open apps at the bottom",
+                    self.cfg.dock.enabled,
+                    Hit::Action(SettingAction::ToggleDockEnabled),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+                self.draw_divider(cx, list_y + row_h, cw, divider, scale);
+                self.draw_toggle_row(
+                    cx,
+                    list_y + row_h,
+                    cw,
+                    row_h,
+                    "Start and search island",
+                    "Bottom-left Start button and search launcher",
+                    self.cfg.dock.show_left_island,
+                    Hit::Action(SettingAction::ToggleDockLeftIsland),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+                self.draw_divider(cx, list_y + row_h * 2.0, cw, divider, scale);
+                self.draw_toggle_row(
+                    cx,
+                    list_y + row_h * 2.0,
+                    cw,
+                    row_h,
+                    "Magnify on hover",
+                    "Scale icons under the cursor",
+                    self.cfg.dock.magnify,
+                    Hit::Action(SettingAction::ToggleDockMagnify),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+                self.draw_divider(cx, list_y + row_h * 3.0, cw, divider, scale);
+                self.draw_toggle_row(
+                    cx,
+                    list_y + row_h * 3.0,
+                    cw,
+                    row_h,
+                    "Auto-hide dock",
+                    "Reveal when touching the bottom edge",
+                    self.cfg.dock.auto_hide,
+                    Hit::Action(SettingAction::ToggleDockAutoHide),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+                self.draw_divider(cx, list_y + row_h * 4.0, cw, divider, scale);
+                self.draw_toggle_row(
+                    cx,
+                    list_y + row_h * 4.0,
+                    cw,
+                    row_h,
+                    "Hide Windows taskbar",
+                    "Restored automatically on exit",
+                    self.cfg.dock.hide_windows_taskbar,
+                    Hit::Action(SettingAction::ToggleHideTaskbar),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+
+                let sz_y = list_y + row_h * 5.0 + 12.0;
+                self.draw_list_frame(cx, sz_y, cw, 44.0, bg_row, divider, scale);
+                self.canvas.draw_text(
+                    "Icon size",
+                    self.fonts.ui_med,
+                    cx + 14.0,
+                    sz_y,
+                    160.0,
+                    44.0,
+                    text,
+                    false,
+                    false,
+                    scale,
+                );
+                let sizes = [
+                    (36u32, "Small", SettingAction::SetDockSize36),
+                    (40u32, "Medium", SettingAction::SetDockSize40),
+                    (46u32, "Large", SettingAction::SetDockSize46),
+                ];
+                let mut sx = cx + cw - 14.0 - 3.0 * 64.0 - 2.0 * 6.0;
+                for (val, lbl, act) in sizes {
+                    self.draw_segment_btn(
+                        sx,
+                        sz_y + 8.0,
+                        64.0,
+                        28.0,
+                        lbl,
+                        self.cfg.dock.icon_size == val,
+                        Hit::Action(act),
+                        accent,
+                        accent_txt,
+                        text,
+                        scale,
+                    );
+                    sx += 70.0;
+                }
+            }
+
+            SettingsTab::Monitor => {
+                self.canvas.draw_text(
+                    "Monitor",
+                    self.fonts.heading,
+                    cx,
+                    cy,
+                    cw,
+                    24.0,
+                    text,
+                    false,
+                    false,
+                    scale,
+                );
+
+                let list_y = cy + 36.0;
+                let row_h = 54.0;
+                self.draw_list_frame(cx, list_y, cw, row_h * 2.0, bg_row, divider, scale);
+
+                self.draw_toggle_row(
+                    cx,
+                    list_y,
+                    cw,
+                    row_h,
+                    "Desktop monitor strip",
+                    "CPU, memory, and GPU gauges; hides in fullscreen",
+                    self.cfg.monitor.show_widget,
+                    Hit::Action(SettingAction::ToggleMonitorWidget),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+                self.draw_divider(cx, list_y + row_h, cw, divider, scale);
+                self.draw_toggle_row(
+                    cx,
+                    list_y + row_h,
+                    cw,
+                    row_h,
+                    "Replace Task Manager",
+                    "Intercept Ctrl+Shift+Esc",
+                    self.sys.taskmgr_replaced,
+                    Hit::Action(SettingAction::ToggleReplaceTaskmgr),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+
+                let btn_y = list_y + row_h * 2.0 + 16.0;
+                self.draw_button(
+                    cx,
+                    btn_y,
+                    cx + 156.0,
+                    btn_y + 32.0,
+                    "Open System Monitor",
+                    Hit::Action(SettingAction::OpenSystemMonitor),
+                    bg_sel,
+                    divider,
+                    text,
+                    scale,
+                );
+                self.draw_button(
+                    cx + 166.0,
+                    btn_y,
+                    cx + 312.0,
+                    btn_y + 32.0,
+                    "Reset strip position",
+                    Hit::Action(SettingAction::ResetWidgetPosition),
+                    bg_row,
+                    divider,
+                    text,
                     scale,
                 );
             }
@@ -1018,67 +1035,36 @@ impl SettingsWinState {
                     false,
                     scale,
                 );
-                self.canvas.draw_text(
-                    "Choose what shows on the top bar.",
-                    self.fonts.ui_sm,
-                    cx,
-                    cy + 25.0,
-                    cw,
-                    16.0,
-                    muted,
-                    false,
-                    false,
-                    scale,
-                );
 
                 let rows: [(&str, bool, SettingAction); 8] = [
                     ("Start button", self.cfg.widgets.home, SettingAction::ToggleWidgetHome),
-                    ("Active window title", self.cfg.widgets.active_window, SettingAction::ToggleWidgetActiveWindow),
+                    ("Active window", self.cfg.widgets.active_window, SettingAction::ToggleWidgetActiveWindow),
                     ("Clock", self.cfg.widgets.clock, SettingAction::ToggleWidgetClock),
                     ("Media controls", self.cfg.widgets.media, SettingAction::ToggleWidgetMedia),
                     ("Bluetooth devices", self.cfg.widgets.bluetooth, SettingAction::ToggleWidgetBluetooth),
                     ("Wi-Fi", self.cfg.widgets.wifi, SettingAction::ToggleWidgetWifi),
                     ("Volume", self.cfg.widgets.volume, SettingAction::ToggleWidgetVolume),
-                    ("Workspace switcher", self.cfg.widgets.virtual_desktops, SettingAction::ToggleWidgetWorkspaces),
+                    ("Workspaces", self.cfg.widgets.virtual_desktops, SettingAction::ToggleWidgetWorkspaces),
                 ];
 
-                let list_y = cy + 50.0;
-                let row_h = 36.0;
+                let list_y = cy + 36.0;
+                let row_h = 37.0;
                 let total_h = row_h * rows.len() as f32;
-                self.canvas.fill_rounded_rect(
-                    cx,
-                    list_y,
-                    cx + cw,
-                    list_y + total_h,
-                    9.0,
-                    bg_card,
-                    scale,
-                );
-                self.canvas.stroke_rounded_rect(
-                    cx,
-                    list_y,
-                    cx + cw,
-                    list_y + total_h,
-                    9.0,
-                    1.0,
-                    border,
-                    scale,
-                );
+                self.draw_list_frame(cx, list_y, cw, total_h, bg_row, divider, scale);
 
                 for (i, (label, on, act)) in rows.into_iter().enumerate() {
                     let ry = list_y + i as f32 * row_h;
                     if i > 0 {
-                        self.canvas
-                            .fill_rect(cx + 14.0, ry, cx + cw - 14.0, ry + 1.0, border, scale);
+                        self.draw_divider(cx, ry, cw, divider, scale);
                     }
                     let hit = Hit::Action(act);
                     if self.hovered == Some(hit) {
                         self.canvas.fill_rounded_rect(
-                            cx + 3.0,
+                            cx + 2.0,
                             ry + 2.0,
-                            cx + cw - 3.0,
+                            cx + cw - 2.0,
                             ry + row_h - 2.0,
-                            6.0,
+                            5.0,
                             bg_hover,
                             scale,
                         );
@@ -1086,16 +1072,16 @@ impl SettingsWinState {
                     self.canvas.draw_text(
                         label,
                         self.fonts.ui_med,
-                        cx + 16.0,
+                        cx + 14.0,
                         ry,
-                        cw - 90.0,
+                        cw - 84.0,
                         row_h,
                         text,
                         false,
                         true,
                         scale,
                     );
-                    self.draw_switch(cx + cw - 54.0, ry + (row_h - 20.0) * 0.5, on, accent, scale);
+                    self.draw_switch(cx + cw - 52.0, ry + (row_h - 19.0) * 0.5, on, accent, scale);
                     self.hitboxes.push(HitBox {
                         id: hit,
                         left: cx,
@@ -1105,18 +1091,14 @@ impl SettingsWinState {
                     });
                 }
 
-                // Max Bluetooth icons
                 let bt_y = list_y + total_h + 12.0;
-                self.canvas
-                    .fill_rounded_rect(cx, bt_y, cx + cw, bt_y + 42.0, 9.0, bg_card, scale);
-                self.canvas
-                    .stroke_rounded_rect(cx, bt_y, cx + cw, bt_y + 42.0, 9.0, 1.0, border, scale);
+                self.draw_list_frame(cx, bt_y, cw, 42.0, bg_row, divider, scale);
                 self.canvas.draw_text(
                     "Max Bluetooth icons",
                     self.fonts.ui_med,
-                    cx + 16.0,
+                    cx + 14.0,
                     bt_y,
-                    220.0,
+                    200.0,
                     42.0,
                     text,
                     false,
@@ -1128,46 +1110,96 @@ impl SettingsWinState {
                     (4usize, "4", SettingAction::SetBtMax4),
                     (6usize, "6", SettingAction::SetBtMax6),
                 ];
-                let mut bx = cx + cw - 16.0 - 3.0 * 36.0 - 2.0 * 6.0;
+                let mut bx = cx + cw - 14.0 - 3.0 * 36.0 - 2.0 * 6.0;
                 for (val, lbl, act) in opts {
-                    let active = self.cfg.widgets.bluetooth_max_icons == val;
-                    let hit = Hit::Action(act);
-                    let bg = if active {
-                        accent
-                    } else if self.hovered == Some(hit) {
-                        Rgba::from_u32(0xFFFFFF22)
-                    } else {
-                        Rgba::from_u32(0xFFFFFF10)
-                    };
-                    self.canvas
-                        .fill_rounded_rect(bx, bt_y + 8.0, bx + 36.0, bt_y + 34.0, 6.0, bg, scale);
-                    self.canvas.draw_text(
-                        lbl,
-                        if active {
-                            self.fonts.ui_semi
-                        } else {
-                            self.fonts.ui_med
-                        },
+                    self.draw_segment_btn(
                         bx,
                         bt_y + 8.0,
                         36.0,
                         26.0,
-                        if active { accent_txt } else { text },
-                        true,
-                        false,
+                        lbl,
+                        self.cfg.widgets.bluetooth_max_icons == val,
+                        Hit::Action(act),
+                        accent,
+                        accent_txt,
+                        text,
                         scale,
                     );
-                    self.hitboxes.push(HitBox {
-                        id: hit,
-                        left: bx,
-                        top: bt_y + 8.0,
-                        right: bx + 36.0,
-                        bottom: bt_y + 34.0,
-                    });
                     bx += 42.0;
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_list_frame(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        bg: Rgba,
+        border: Rgba,
+        scale: f32,
+    ) {
+        self.canvas
+            .fill_rounded_rect(x, y, x + w, y + h, 7.0, bg, scale);
+        self.canvas
+            .stroke_rounded_rect(x, y, x + w, y + h, 7.0, 1.0, border, scale);
+    }
+
+    fn draw_divider(&mut self, x: f32, y: f32, w: f32, col: Rgba, scale: f32) {
+        self.canvas
+            .fill_rect(x + 12.0, y, x + w - 12.0, y + 1.0, col, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_segment_btn(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        lbl: &str,
+        active: bool,
+        hit: Hit,
+        accent: Rgba,
+        accent_txt: Rgba,
+        text: Rgba,
+        scale: f32,
+    ) {
+        let bg = if active {
+            accent
+        } else if self.hovered == Some(hit) {
+            Rgba::from_u32(0xFFFFFF20)
+        } else {
+            Rgba::from_u32(0xFFFFFF0E)
+        };
+        self.canvas
+            .fill_rounded_rect(x, y, x + w, y + h, 5.0, bg, scale);
+        self.canvas.draw_text(
+            lbl,
+            if active {
+                self.fonts.ui_semi
+            } else {
+                self.fonts.ui_med
+            },
+            x,
+            y,
+            w,
+            h,
+            if active { accent_txt } else { text },
+            true,
+            false,
+            scale,
+        );
+        self.hitboxes.push(HitBox {
+            id: hit,
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1188,15 +1220,22 @@ impl SettingsWinState {
         scale: f32,
     ) {
         if self.hovered == Some(hit) {
-            self.canvas
-                .fill_rounded_rect(x + 3.0, y + 3.0, x + w - 3.0, y + h - 3.0, 6.0, bg_hover, scale);
+            self.canvas.fill_rounded_rect(
+                x + 2.0,
+                y + 2.0,
+                x + w - 2.0,
+                y + h - 2.0,
+                5.0,
+                bg_hover,
+                scale,
+            );
         }
         self.canvas.draw_text(
             title,
             self.fonts.ui_med,
-            x + 16.0,
-            y + 10.0,
-            w - 84.0,
+            x + 14.0,
+            y + 9.0,
+            w - 80.0,
             18.0,
             text,
             false,
@@ -1206,16 +1245,16 @@ impl SettingsWinState {
         self.canvas.draw_text(
             desc,
             self.fonts.ui_sm,
-            x + 16.0,
-            y + 30.0,
-            w - 84.0,
+            x + 14.0,
+            y + 28.0,
+            w - 80.0,
             16.0,
             muted,
             false,
             true,
             scale,
         );
-        self.draw_switch(x + w - 54.0, y + (h - 20.0) * 0.5, on, accent, scale);
+        self.draw_switch(x + w - 52.0, y + (h - 19.0) * 0.5, on, accent, scale);
         self.hitboxes.push(HitBox {
             id: hit,
             left: x,
@@ -1226,23 +1265,23 @@ impl SettingsWinState {
     }
 
     fn draw_switch(&mut self, x: f32, y: f32, on: bool, accent: Rgba, scale: f32) {
-        let w = 38.0;
-        let h = 20.0;
+        let w = 36.0;
+        let h = 19.0;
         let track = if on {
             accent
         } else {
             Rgba::from_u32(0xFFFFFF26)
         };
         self.canvas
-            .fill_rounded_rect(x, y, x + w, y + h, 10.0, track, scale);
-        let knob_x = if on { x + w - 17.0 } else { x + 3.0 };
+            .fill_rounded_rect(x, y, x + w, y + h, 9.5, track, scale);
+        let knob_x = if on { x + w - 16.0 } else { x + 3.0 };
         let knob_col = if on {
-            Rgba::from_u32(0x080A0FFF)
+            Rgba::from_u32(0x0A0A0CFF)
         } else {
-            Rgba::from_u32(0xDCE0EAFF)
+            Rgba::from_u32(0xE0E0E5FF)
         };
         self.canvas
-            .fill_rounded_rect(knob_x, y + 3.0, knob_x + 14.0, y + 17.0, 7.0, knob_col, scale);
+            .fill_rounded_rect(knob_x, y + 3.0, knob_x + 13.0, y + 16.0, 6.5, knob_col, scale);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1252,7 +1291,6 @@ impl SettingsWinState {
         t: f32,
         r: f32,
         b: f32,
-        icon: Option<&str>,
         label: &str,
         hit: Hit,
         bg: Rgba,
@@ -1266,41 +1304,29 @@ impl SettingsWinState {
                 r: bg.r.saturating_add(16),
                 g: bg.g.saturating_add(16),
                 b: bg.b.saturating_add(16),
-                a: bg.a.saturating_add(24),
+                a: bg.a.saturating_add(20),
             }
         } else {
             bg
         };
         self.canvas
-            .fill_rounded_rect(l, t, r, b, 7.0, fill, scale);
+            .fill_rounded_rect(l, t, r, b, 5.0, fill, scale);
         if border != bg {
             self.canvas
-                .stroke_rounded_rect(l, t, r, b, 7.0, 1.0, border, scale);
+                .stroke_rounded_rect(l, t, r, b, 5.0, 1.0, border, scale);
         }
-        let bw = r - l;
-        let bh = b - t;
-        if let Some(ic) = icon {
-            let tw = self.canvas.measure_text(label, self.fonts.ui_semi, scale);
-            let content_w = 14.0 + 6.0 + tw;
-            let sx = l + ((bw - content_w) * 0.5).max(8.0);
-            self.canvas
-                .draw_text(ic, self.fonts.icon_sm, sx, t, 14.0, bh, fg, true, false, scale);
-            self.canvas.draw_text(
-                label,
-                self.fonts.ui_semi,
-                sx + 20.0,
-                t,
-                tw + 4.0,
-                bh,
-                fg,
-                false,
-                false,
-                scale,
-            );
-        } else {
-            self.canvas
-                .draw_text(label, self.fonts.ui_semi, l, t, bw, bh, fg, true, false, scale);
-        }
+        self.canvas.draw_text(
+            label,
+            self.fonts.ui_med,
+            l,
+            t,
+            r - l,
+            b - t,
+            fg,
+            true,
+            false,
+            scale,
+        );
         self.hitboxes.push(HitBox {
             id: hit,
             left: l,

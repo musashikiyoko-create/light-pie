@@ -1,74 +1,126 @@
 # Light Pie
 
-A small Windows 11 top status bar written in Rust.
+A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 725 KB executable.
 
-Light Pie docks to the top edge of your primary monitor using the Windows AppBar API, draws directly onto a 32-bit BGRA surface over native DWM acrylic blur, and updates from Windows event callbacks rather than polling timers.
+Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and GDI with no DirectX, Direct2D, DirectWrite, GPUI, or WebView2 dependencies.
 
 ![Light Pie top bar](assets/bar.png)
 
-## Download
+![Light Pie bottom dock and Start/Search island](assets/dock.png)
 
-Grab `lightpie.exe` (593 KB, single portable executable, no installer or runtime needed) from the [latest release](https://github.com/musashikiyoko-create/light-pie/releases/latest) and run it.
+## Included components
 
-Right-click any empty space on the bar (or click Power -> Settings) to enable startup with Windows, admin mode, glass blur, bar height, or toggle individual items.
+- **Top status bar**: AppBar-docked acrylic bar with Start button, active window title, clock, SMTC media controls (with YouTube next/previous fallback), dynamic Bluetooth Classic/BLE device icons with one-tap mute or disconnect, Wi-Fi, volume mute/scroll, notifications, and power strip.
+- **Floating dock & launcher**: Bottom-left Windows Start + Search pill island opening a custom frosted launcher (pinned apps, all Start Menu apps, recent files, live app/file search, inline math) paired with a centered full-pill dock featuring parabolic cursor magnification, launch bounce, and active window indicators.
+- **Desktop monitor strip**: Draggable compact 3-gauge vertical bar strip (`CPU | Memory | GPU`) that hides automatically during fullscreen games and videos.
+- **System Monitor (`Ctrl+Shift+Esc`)**: Optional Task Manager replacement with CPU, memory, and NVIDIA GPU (`nvml.dll`) live curves, search filter, sortable process table with heatmap shading, and quick process termination. Destroys its window surface on close so it uses zero RAM when closed.
 
-## Why this exists
+![Light Pie System Monitor](assets/monitor.png)
 
-Most Windows status bars bundle Python, Qt, or Electron and sit around 80 to 150 MB of RAM just to draw a clock and a volume indicator. An earlier prototype of this project using GPUI still took ~74 MB and produced a 36 MB binary because of the GPU swapchain and dependency tree.
+![Light Pie desktop monitor strip](assets/widget.png)
 
-Light Pie uses Win32, GDI grayscale text rasterization, and a small SDF shape renderer in `src/canvas.rs` with no DirectX, Direct2D, DirectWrite, or WebView dependencies.
+## Quick setup
 
-![Resource usage comparison](assets/benchmarks.svg)
+### Option 1: Prebuilt executable (recommended)
 
-| Metric | Light Pie | GPUI prototype | YASB |
-| --- | --- | --- | --- |
-| Working set (idle) | 2.6 MB | 74.1 MB | ~130 MB |
-| Private memory | 4.4 MB | 52.1 MB | ~125 MB |
-| Executable / bundle | 593 KB | 36.0 MB | ~90 MB |
-| Idle CPU (3s window) | 0.00% | 0.04% | ~0.5-1.5% |
-
-Measured on Windows 11 26H2 (2880x1800 at 125% DPI).
-
-## Settings
+1. Download `lightpie.exe` from the [latest release](https://github.com/musashikiyoko-create/light-pie/releases/latest) and place it in any permanent folder (for example `C:\Tools\LightPie\`).
+2. Run `lightpie.exe`. On first run it starts with the top bar, bottom dock, Start/Search island, and desktop monitor strip enabled.
+3. Right-click empty space on the top bar or dock (or click the gear icon in the launcher / System Monitor) to open **Settings**:
+   - **General**: Turn on **Start with Windows** (and **Start elevated** to register a logon task that skips UAC on sign-in).
+   - **Bar**: Adjust blur, bar height, and 24-hour clock.
+   - **Dock**: Toggle the dock, Start and search island, hover magnification, auto-hide, icon size, or **Hide Windows taskbar** (restores automatically if you turn it off or quit).
+   - **Monitor**: Toggle the desktop monitor strip and **Replace Task Manager** (`Ctrl+Shift+Esc`).
+   - **Bar Items**: Show or hide individual widgets on the top bar.
 
 ![Light Pie Settings](assets/settings.png)
 
-Settings are saved to `lightpie.toml` next to the executable. Turning on **Start as administrator** creates a logon task in Windows Task Scheduler so Light Pie can run elevated on login without a UAC prompt.
+### Option 2: Build from source
+
+Requires the Rust MSVC toolchain on Windows 11:
+
+```powershell
+git clone https://github.com/musashikiyoko-create/light-pie.git
+cd light-pie
+cargo build --release
+```
+
+The stripped binary is written to `target\release\lightpie.exe`.
+
+## Configuration (`lightpie.toml`)
+
+Light Pie reads and saves settings to `lightpie.toml` in the same folder as `lightpie.exe`. See [lightpie.example.toml](lightpie.example.toml) for a complete template.
+
+To customize pinned apps on the dock and launcher, edit the `[[dock.pins]]` entries in `lightpie.toml` and click **Reload config** in Settings (or restart Light Pie):
+
+```toml
+[dock]
+enabled = true
+show_left_island = true
+magnify = true
+auto_hide = false
+hide_windows_taskbar = true
+icon_size = 40
+
+[[dock.pins]]
+name = "Files"
+path = "explorer.exe"
+
+[[dock.pins]]
+name = "Terminal"
+path = "wt.exe"
+
+[[dock.pins]]
+name = "Brave"
+path = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
+```
+
+Store/MSIX apps can also be pinned using `shell:AppsFolder\<PackageFamilyName>!<AppId>`.
+
+## Resource usage
+
+Most Windows desktop customization stacks run separate Python/Qt, Electron, or GPUI apps for the top bar, bottom dock, and system monitor. Light Pie combines them into one native Win32 process.
+
+![Resource usage comparison](assets/benchmarks.svg)
+
+| Metric | Light Pie (all-in-one) | Argus | RustyFiles Dock | Combined (YASB + Dock + Argus) |
+| --- | --- | --- | --- | --- |
+| Working set (idle) | 5.0 MB | 85.5 MB | 80.1 MB | ~245 MB |
+| Private memory (idle) | 29.2 MB* | 276 MB | 559 MB | ~835+ MB |
+| Executable / bundle | 725 KB | 60.8 MB | 94.1 MB | ~245 MB |
+| Idle CPU (4s window) | 0.00% | ~0.5-1% | ~1-3% | ~2-4% |
+
+\*Includes ~23.5 MB mapped by NVIDIA `nvml.dll` when GPU sensors are present. Without NVML (or bar-only), Light Pie sits around ~4.4-6 MB private memory. Measured on Windows 11 26H2 (2880x1800 at 125% DPI).
 
 ## Controls
+
+### Top bar
 
 | Item | Left click | Right click | Middle click | Scroll |
 | --- | --- | --- | --- | --- |
 | Start button | Open Start menu | Open configured file manager | | |
 | Active window | Open Task View | Open Task View | | |
-| Clock | Toggle date | Notification Center | | |
+| Clock | Toggle full date | Notification Center | | |
 | Media (auto-hides when idle) | Previous / Play-Pause / Next | | | |
 | Bluetooth audio (headphones, speakers) | Mute or unmute device | Bluetooth Settings | Disconnect (keeps paired) | |
 | Bluetooth controllers / peripherals | Disconnect (keeps paired) | Bluetooth Settings | Disconnect | |
 | Wi-Fi | Quick Settings | Show/hide network name | Network Settings | |
 | Volume | Mute or unmute | Quick Settings | Volume Mixer | Volume +/- 4% |
 | Notifications | Notification Center | Notification Center | | |
-| Power | Settings / Lock / Sleep / Reload / Quit | Open Settings | | |
+| Power | Settings / Monitor / Lock / Sleep / Reload / Quit | Open Settings | | |
 
-## How updates work
+### Dock, launcher, and monitor
 
-- Active window title: `SetWinEventHook` (`EVENT_SYSTEM_FOREGROUND`, `EVENT_OBJECT_NAMECHANGE`)
-- Volume and per-device mute: Core Audio `IAudioEndpointVolumeCallback`
-- Media playback: WinRT `GlobalSystemMediaTransportControls` events, with YouTube foreground fallback when a browser disables SMTC next/previous
-- Connected Bluetooth devices: `WM_DEVICECHANGE` + SetupAPI `BTHENUM` / `BTHLE` queries (`DEVPKEY_Device_IsConnected`) and `IOCTL_BTH_DISCONNECT_DEVICE` (disconnects without unpairing)
-- Wi-Fi state: `WlanRegisterNotification`
-- Clock: single `SetTimer` aligned to the next minute boundary
-- Fullscreen apps: hides on `ABN_FULLSCREENAPP` and restores automatically when fullscreen exits
+- **Left island (Windows icon / Search)**: Left-click opens the custom Start & Search launcher; right-click opens Windows Start.
+- **Launcher**: Start typing anywhere to search installed apps, recent files, or evaluate math (`Up`/`Down` + `Enter`, `Esc` to close).
+- **Center dock**: Left-click launches or focuses/minimizes a running app; middle-click opens a new instance; right-click closes a running app (or opens Settings on empty space).
+- **Desktop monitor strip**: Drag to move (position is saved); click to open System Monitor; right-click for Settings.
+- **System Monitor (`Ctrl+Shift+Esc`)**: Type to filter by name or PID, click column headers (`Name`, `CPU`, `Memory`) to sort, click a row and press `Delete` or click **End task** (or right-click a row) to terminate.
+- **Fullscreen apps**: The bar, dock, left island, and desktop monitor strip hide automatically on `ABN_FULLSCREENAPP`, pause hardware polling while fullscreen, and restore when fullscreen exits.
 
-## Building from source
+## CLI flags
 
-Requires Rust (MSVC toolchain) on Windows 11:
-
-```powershell
-cargo build --release
-```
-
-The stripped binary is written to `target\release\lightpie.exe`. See `lightpie.example.toml` for all configuration fields.
+- `lightpie.exe --settings`: Open or focus Settings in the running instance.
+- `lightpie.exe --monitor`: Open or focus System Monitor (used by the Task Manager IFEO hook).
 
 ## License
 

@@ -3,8 +3,13 @@
 mod appbar;
 mod canvas;
 mod config;
+mod dock;
+mod icons;
+mod launcher;
+mod monitor_ui;
 mod privileges;
 mod settings_ui;
+mod sysmon;
 mod ui;
 mod widgets;
 
@@ -30,28 +35,34 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DBT_DEVTYP_DEVICEINTERFACE,
+    AllowSetForegroundWindow, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DBT_DEVTYP_DEVICEINTERFACE,
     DEV_BROADCAST_DEVICEINTERFACE_W, DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
     DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, FindWindowW, GWLP_USERDATA,
-    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HCURSOR, HDEVNOTIFY, HTCLIENT,
-    IDC_ARROW, IDC_HAND, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
-    OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterDeviceNotificationW,
-    SetCursor, SetTimer, SetWindowLongPtrW, TranslateMessage, UnregisterDeviceNotification,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GWLP_USERDATA, GetForegroundWindow, GetMessageW,
+    GetWindowLongPtrW, HCURSOR, HDEVNOTIFY, HTCLIENT, IDC_ARROW, IDC_HAND, IsWindowVisible,
+    KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterDeviceNotificationW, SetCursor, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, UnregisterDeviceNotification, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
 use crate::appbar::{APPBAR_CALLBACK_MSG, AppBarState, primary_monitor_rect};
 use crate::config::{Config, ResolvedTheme, config_path, load_config, save_config};
+use crate::dock::{DockController, register_dock_classes};
+use crate::launcher::{register_launcher_class, toggle_or_open_launcher};
+use crate::monitor_ui::{
+    MonitorWidget, open_or_focus_system_monitor, register_monitor_classes, update_system_monitor,
+};
 use crate::privileges::SystemStatus;
 use crate::settings_ui::{
     SettingAction, open_or_focus_settings, register_settings_class, sync_settings_window,
 };
+use crate::sysmon::SystemSampler;
 use crate::ui::{BarModel, HitId, Renderer};
 use crate::widgets::media::{MediaCommand, MediaController};
 
@@ -64,11 +75,20 @@ const WM_LP_NETWORK: u32 = WM_APP + 5;
 const WM_LP_OPEN_SETTINGS: u32 = WM_APP + 6;
 const WM_LP_SETTING_ACTION: u32 = WM_APP + 7;
 const WM_LP_SETTINGS_CLOSED: u32 = WM_APP + 8;
+const WM_LP_OPEN_MONITOR: u32 = WM_APP + 9;
+const WM_LP_MONITOR_CLOSED: u32 = WM_APP + 10;
+const WM_LP_WIDGET_POS_SAVED: u32 = WM_APP + 11;
+const WM_LP_REFRESH_PROCS: u32 = WM_APP + 12;
+const WM_LP_DOCK_SYNC: u32 = WM_APP + 13;
+const WM_LP_OPEN_LAUNCHER: u32 = WM_APP + 14;
+const WM_LP_LAUNCHER_CLOSED: u32 = WM_APP + 15;
 
 const TIMER_CLOCK: usize = 1;
 const TIMER_TRIM_WS: usize = 2;
 const TIMER_BT_REFRESH: usize = 3;
 const TIMER_FULLSCREEN_WATCH: usize = 4;
+const TIMER_SYSMON: usize = 5;
+const TIMER_DOCK_DEBOUNCE: usize = 6;
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -81,12 +101,20 @@ struct AppState {
     renderer: Renderer,
     model: BarModel,
     media_ctrl: MediaController,
+    dock: DockController,
+    widget: MonitorWidget,
+    sampler: SystemSampler,
+    sysmon_timer_active: bool,
     settings_hwnd: Option<HWND>,
+    sysmon_hwnd: Option<HWND>,
+    launcher_hwnd: Option<HWND>,
     tracking_mouse: bool,
     cursor_arrow: HCURSOR,
     cursor_hand: HCURSOR,
     hook_fg: HWINEVENTHOOK,
     hook_name: HWINEVENTHOOK,
+    hook_min: HWINEVENTHOOK,
+    dock_tick: u32,
     dev_notify: HDEVNOTIFY,
 }
 
@@ -113,9 +141,28 @@ impl AppState {
         }
     }
 
+    fn sync_sysmon_timer(&mut self) {
+        let need_timer =
+            !self.appbar.fullscreen_hidden && (self.widget.is_visible() || self.sysmon_hwnd.is_some());
+        if need_timer && !self.sysmon_timer_active {
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_SYSMON, 1000, None);
+            }
+            self.sysmon_timer_active = true;
+        } else if !need_timer && self.sysmon_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SYSMON);
+            }
+            self.sysmon_timer_active = false;
+        }
+    }
+
     fn enter_fullscreen_hide(&mut self) {
         if !self.appbar.fullscreen_hidden {
             self.appbar.reposition(true);
+            self.dock.set_fullscreen_hidden(true);
+            self.widget.set_fullscreen_hidden(true);
+            self.sync_sysmon_timer();
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_FULLSCREEN_WATCH, 350, None);
             }
@@ -131,6 +178,10 @@ impl AppState {
             self.appbar
                 .apply_blur(self.cfg.bar.blur, self.theme.background_abgr);
             self.redraw();
+            self.dock.set_fullscreen_hidden(false);
+            self.dock.refresh_running();
+            self.widget.set_fullscreen_hidden(false);
+            self.sync_sysmon_timer();
         }
     }
 
@@ -146,13 +197,60 @@ impl AppState {
         );
     }
 
+    fn open_monitor(&mut self) {
+        self.sampler.sample_hardware(true);
+        let procs = self.sampler.sample_processes();
+        open_or_focus_system_monitor(
+            &mut self.sysmon_hwnd,
+            self.hwnd,
+            WM_LP_MONITOR_CLOSED,
+            WM_LP_OPEN_SETTINGS,
+            WM_LP_REFRESH_PROCS,
+            &self.sampler.snapshot,
+            procs,
+        );
+        self.sync_sysmon_timer();
+    }
+
+    fn open_launcher(&mut self, focus_search: bool) {
+        toggle_or_open_launcher(
+            &mut self.launcher_hwnd,
+            self.hwnd,
+            WM_LP_LAUNCHER_CLOSED,
+            WM_LP_OPEN_SETTINGS,
+            WM_LP_OPEN_MONITOR,
+            &self.cfg.dock.pins,
+            focus_search,
+        );
+    }
+
+    fn teardown_child_windows(&mut self) {
+        unsafe {
+            if let Some(sh) = self.settings_hwnd.take() {
+                let _ = DestroyWindow(sh);
+            }
+            if let Some(mh) = self.sysmon_hwnd.take() {
+                let _ = DestroyWindow(mh);
+            }
+            if let Some(lh) = self.launcher_hwnd.take() {
+                let _ = DestroyWindow(lh);
+            }
+        }
+        self.widget.destroy();
+        self.dock.destroy();
+        self.appbar.unregister();
+    }
+
     fn apply_setting_action(&mut self, act: SettingAction) {
         let mut cfg_changed = false;
+        let mut sync_dock = false;
+        let mut sync_widget = false;
+
         match act {
             SettingAction::EnableAdminNow => {
                 if !self.sys.is_elevated && privileges::request_uac_relaunch("--elevate-only") {
+                    self.teardown_child_windows();
                     unsafe {
-                        self.appbar.unregister();
                         let _ = DestroyWindow(self.hwnd);
                     }
                     return;
@@ -165,8 +263,8 @@ impl AppState {
                         if self.sys.is_elevated {
                             let _ = privileges::remove_elevated_boot_task();
                         } else if privileges::request_uac_relaunch("--remove-admin-boot") {
+                            self.teardown_child_windows();
                             unsafe {
-                                self.appbar.unregister();
                                 let _ = DestroyWindow(self.hwnd);
                             }
                             return;
@@ -186,8 +284,8 @@ impl AppState {
                         privileges::set_standard_boot(true);
                         self.sys = SystemStatus::query();
                     } else if privileges::request_uac_relaunch("--disable-admin-boot") {
+                        self.teardown_child_windows();
                         unsafe {
-                            self.appbar.unregister();
                             let _ = DestroyWindow(self.hwnd);
                         }
                         return;
@@ -196,8 +294,8 @@ impl AppState {
                     let _ = privileges::install_elevated_boot_task();
                     self.sys = SystemStatus::query();
                 } else if privileges::request_uac_relaunch("--elevate-setup") {
+                    self.teardown_child_windows();
                     unsafe {
-                        self.appbar.unregister();
                         let _ = DestroyWindow(self.hwnd);
                     }
                     return;
@@ -286,25 +384,124 @@ impl AppState {
                 self.cfg.widgets.power_menu = !self.cfg.widgets.power_menu;
                 cfg_changed = true;
             }
+            SettingAction::ToggleDockEnabled => {
+                self.cfg.dock.enabled = !self.cfg.dock.enabled;
+                cfg_changed = true;
+                sync_dock = true;
+            }
+            SettingAction::ToggleDockLeftIsland => {
+                self.cfg.dock.show_left_island = !self.cfg.dock.show_left_island;
+                cfg_changed = true;
+                sync_dock = true;
+            }
+            SettingAction::ToggleDockMagnify => {
+                self.cfg.dock.magnify = !self.cfg.dock.magnify;
+                cfg_changed = true;
+                sync_dock = true;
+            }
+            SettingAction::ToggleDockAutoHide => {
+                self.cfg.dock.auto_hide = !self.cfg.dock.auto_hide;
+                cfg_changed = true;
+                sync_dock = true;
+            }
+            SettingAction::ToggleHideTaskbar => {
+                self.cfg.dock.hide_windows_taskbar = !self.cfg.dock.hide_windows_taskbar;
+                cfg_changed = true;
+                sync_dock = true;
+            }
+            SettingAction::SetDockSize36
+            | SettingAction::SetDockSize40
+            | SettingAction::SetDockSize46 => {
+                self.cfg.dock.icon_size = match act {
+                    SettingAction::SetDockSize36 => 36,
+                    SettingAction::SetDockSize40 => 40,
+                    _ => 46,
+                };
+                cfg_changed = true;
+                sync_dock = true;
+            }
+            SettingAction::ToggleMonitorWidget => {
+                self.cfg.monitor.show_widget = !self.cfg.monitor.show_widget;
+                cfg_changed = true;
+                sync_widget = true;
+            }
+            SettingAction::ToggleReplaceTaskmgr => {
+                let target = !self.sys.taskmgr_replaced;
+                if self.sys.is_elevated {
+                    if privileges::set_taskmgr_replaced(target) {
+                        self.cfg.monitor.replace_taskmgr = target;
+                        cfg_changed = true;
+                    }
+                    self.sys = SystemStatus::query();
+                } else {
+                    let flag = if target {
+                        "--set-taskmgr"
+                    } else {
+                        "--unset-taskmgr"
+                    };
+                    if privileges::request_uac_relaunch(flag) {
+                        self.teardown_child_windows();
+                        unsafe {
+                            let _ = DestroyWindow(self.hwnd);
+                        }
+                        return;
+                    }
+                }
+            }
+            SettingAction::OpenSystemMonitor => {
+                self.open_monitor();
+            }
+            SettingAction::ResetWidgetPosition => {
+                self.cfg.monitor.widget_x = -1;
+                self.cfg.monitor.widget_y = 52;
+                self.widget.destroy();
+                cfg_changed = true;
+                sync_widget = true;
+            }
             SettingAction::OpenConfigFile => {
                 widgets::actions::open_shell_target(&config_path().display().to_string());
             }
             SettingAction::ReloadConfig => {
                 self.reload_config();
             }
-            SettingAction::QuitApp => unsafe {
-                if let Some(sh) = self.settings_hwnd.take() {
-                    let _ = DestroyWindow(sh);
+            SettingAction::QuitApp => {
+                self.teardown_child_windows();
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
                 }
-                self.appbar.unregister();
-                let _ = DestroyWindow(self.hwnd);
                 return;
-            },
+            }
         }
 
         if cfg_changed {
             save_config(&self.cfg);
             self.redraw();
+        }
+        if sync_dock {
+            self.dock.sync(
+                self.hwnd,
+                WM_LP_OPEN_MONITOR,
+                WM_LP_OPEN_SETTINGS,
+                WM_LP_OPEN_LAUNCHER,
+                &self.cfg.dock,
+                self.appbar.fullscreen_hidden,
+            );
+        }
+        if sync_widget {
+            if self.cfg.monitor.show_widget {
+                self.sampler.sample_hardware(false);
+            }
+            self.widget.sync(
+                self.hwnd,
+                WM_LP_OPEN_MONITOR,
+                WM_LP_OPEN_SETTINGS,
+                WM_LP_WIDGET_POS_SAVED,
+                &self.cfg.monitor,
+                self.cfg.bar.height,
+                &self.sampler.snapshot,
+                self.appbar.fullscreen_hidden,
+            );
+            self.sync_sysmon_timer();
         }
         sync_settings_window(self.settings_hwnd, &self.cfg, self.sys);
     }
@@ -318,6 +515,7 @@ impl AppState {
         if !matches!(
             id,
             HitId::PowerToggle
+                | HitId::PowerMonitor
                 | HitId::PowerSettings
                 | HitId::PowerLock
                 | HitId::PowerSleep
@@ -389,6 +587,11 @@ impl AppState {
                 self.model.power_open = !self.model.power_open;
                 self.redraw();
             }
+            HitId::PowerMonitor => {
+                self.model.power_open = false;
+                self.redraw();
+                self.open_monitor();
+            }
             HitId::PowerSettings => {
                 self.model.power_open = false;
                 self.redraw();
@@ -408,13 +611,12 @@ impl AppState {
                 self.model.power_open = false;
                 self.reload_config();
             }
-            HitId::PowerQuit => unsafe {
-                if let Some(sh) = self.settings_hwnd.take() {
-                    let _ = DestroyWindow(sh);
+            HitId::PowerQuit => {
+                self.teardown_child_windows();
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
                 }
-                self.appbar.unregister();
-                let _ = DestroyWindow(self.hwnd);
-            },
+            }
         }
     }
 
@@ -503,6 +705,26 @@ impl AppState {
         self.model.media = self.media_ctrl.current();
         self.schedule_clock_timer();
         self.redraw();
+
+        self.dock.sync(
+            self.hwnd,
+            WM_LP_OPEN_MONITOR,
+            WM_LP_OPEN_SETTINGS,
+            WM_LP_OPEN_LAUNCHER,
+            &self.cfg.dock,
+            self.appbar.fullscreen_hidden,
+        );
+        self.widget.sync(
+            self.hwnd,
+            WM_LP_OPEN_MONITOR,
+            WM_LP_OPEN_SETTINGS,
+            WM_LP_WIDGET_POS_SAVED,
+            &self.cfg.monitor,
+            self.cfg.bar.height,
+            &self.sampler.snapshot,
+            self.appbar.fullscreen_hidden,
+        );
+        self.sync_sysmon_timer();
         sync_settings_window(self.settings_hwnd, &self.cfg, self.sys);
         trim_working_set();
     }
@@ -521,20 +743,25 @@ unsafe extern "system" fn win_event_proc(
     if target_raw == 0 {
         return;
     }
-    let should_notify = if event == EVENT_SYSTEM_FOREGROUND {
-        true
+    let target = HWND(target_raw as *mut core::ffi::c_void);
+    if event == EVENT_SYSTEM_FOREGROUND {
+        unsafe {
+            let _ = PostMessageW(Some(target), WM_LP_ACTIVE_WINDOW, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(target), WM_LP_DOCK_SYNC, WPARAM(0), LPARAM(0));
+        }
     } else if event == EVENT_OBJECT_NAMECHANGE {
-        id_object == OBJID_WINDOW.0
+        if id_object == OBJID_WINDOW.0
             && id_child == 0
             && !hwnd.0.is_null()
             && unsafe { GetForegroundWindow() } == hwnd
-    } else {
-        false
-    };
-    if should_notify {
-        let target = HWND(target_raw as *mut core::ffi::c_void);
+        {
+            unsafe {
+                let _ = PostMessageW(Some(target), WM_LP_ACTIVE_WINDOW, WPARAM(0), LPARAM(0));
+            }
+        }
+    } else if event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND {
         unsafe {
-            let _ = PostMessageW(Some(target), WM_LP_ACTIVE_WINDOW, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(target), WM_LP_DOCK_SYNC, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -706,6 +933,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         state.exit_fullscreen_restore();
                     }
                 }
+                TIMER_SYSMON => {
+                    if !state.appbar.fullscreen_hidden {
+                        let detailed = state.sysmon_hwnd.is_some();
+                        state.sampler.sample_hardware(detailed);
+                        if state.widget.is_visible() {
+                            state.widget.update(&state.sampler.snapshot);
+                        }
+                        if detailed {
+                            let procs = state.sampler.sample_processes();
+                            update_system_monitor(state.sysmon_hwnd, &state.sampler.snapshot, procs);
+                        }
+                        state.dock_tick = state.dock_tick.wrapping_add(1);
+                        if state.cfg.dock.enabled && state.dock_tick % 3 == 0 {
+                            state.dock.refresh_running();
+                        }
+                    }
+                }
+                TIMER_DOCK_DEBOUNCE => {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_DOCK_DEBOUNCE);
+                    }
+                    if state.cfg.dock.enabled && !state.appbar.fullscreen_hidden {
+                        state.dock.refresh_running();
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -724,6 +976,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             {
                 state.model.active_window = info;
                 state.redraw();
+            }
+            LRESULT(0)
+        }
+
+        WM_LP_DOCK_SYNC => {
+            if state.cfg.dock.enabled && !state.appbar.fullscreen_hidden {
+                unsafe {
+                    SetTimer(Some(hwnd), TIMER_DOCK_DEBOUNCE, 180, None);
+                }
             }
             LRESULT(0)
         }
@@ -801,6 +1062,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
 
+        WM_LP_OPEN_MONITOR => {
+            state.open_monitor();
+            LRESULT(0)
+        }
+
+        WM_LP_OPEN_LAUNCHER => {
+            state.open_launcher(wparam.0 != 0);
+            LRESULT(0)
+        }
+
+        WM_LP_LAUNCHER_CLOSED => {
+            state.launcher_hwnd = None;
+            trim_working_set();
+            LRESULT(0)
+        }
+
+        WM_LP_REFRESH_PROCS => {
+            if state.sysmon_hwnd.is_some() {
+                let procs = state.sampler.sample_processes();
+                update_system_monitor(state.sysmon_hwnd, &state.sampler.snapshot, procs);
+            }
+            LRESULT(0)
+        }
+
+        WM_LP_WIDGET_POS_SAVED => {
+            state.cfg.monitor.widget_x = wparam.0 as i32;
+            state.cfg.monitor.widget_y = lparam.0 as i32;
+            save_config(&state.cfg);
+            LRESULT(0)
+        }
+
         WM_LP_SETTING_ACTION => {
             if let Some(act) = SettingAction::from_usize(wparam.0) {
                 state.apply_setting_action(act);
@@ -810,6 +1102,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
         WM_LP_SETTINGS_CLOSED => {
             state.settings_hwnd = None;
+            trim_working_set();
+            LRESULT(0)
+        }
+
+        WM_LP_MONITOR_CLOSED => {
+            state.sysmon_hwnd = None;
+            state.sync_sysmon_timer();
             trim_working_set();
             LRESULT(0)
         }
@@ -832,14 +1131,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             state.appbar.reposition(state.appbar.fullscreen_hidden);
             state.redraw();
+            state.dock.on_display_change(&state.cfg.dock);
             LRESULT(0)
         }
 
         WM_CLOSE => unsafe {
-            if let Some(sh) = state.settings_hwnd.take() {
-                let _ = DestroyWindow(sh);
-            }
-            state.appbar.unregister();
+            state.teardown_child_windows();
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         },
@@ -849,6 +1146,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = KillTimer(Some(hwnd), TIMER_TRIM_WS);
             let _ = KillTimer(Some(hwnd), TIMER_BT_REFRESH);
             let _ = KillTimer(Some(hwnd), TIMER_FULLSCREEN_WATCH);
+            let _ = KillTimer(Some(hwnd), TIMER_SYSMON);
+            let _ = KillTimer(Some(hwnd), TIMER_DOCK_DEBOUNCE);
             if !state.dev_notify.0.is_null() {
                 let _ = UnregisterDeviceNotification(state.dev_notify);
             }
@@ -858,7 +1157,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if !state.hook_name.0.is_null() {
                 let _ = UnhookWinEvent(state.hook_name);
             }
-            state.appbar.unregister();
+            if !state.hook_min.0.is_null() {
+                let _ = UnhookWinEvent(state.hook_min);
+            }
+            state.teardown_child_windows();
             MAIN_HWND.store(0, Ordering::Relaxed);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
@@ -922,14 +1224,19 @@ fn close_previous_instance_and_wait() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag_settings = args.iter().any(|a| a == "--settings");
+    let flag_monitor = args.iter().any(|a| a == "--monitor");
     let flag_elevate_setup = args.iter().any(|a| a == "--elevate-setup");
     let flag_elevate_only = args.iter().any(|a| a == "--elevate-only");
     let flag_disable_admin_boot = args.iter().any(|a| a == "--disable-admin-boot");
     let flag_remove_admin_boot = args.iter().any(|a| a == "--remove-admin-boot");
+    let flag_set_taskmgr = args.iter().any(|a| a == "--set-taskmgr");
+    let flag_unset_taskmgr = args.iter().any(|a| a == "--unset-taskmgr");
     let is_handoff = flag_elevate_setup
         || flag_elevate_only
         || flag_disable_admin_boot
-        || flag_remove_admin_boot;
+        || flag_remove_admin_boot
+        || flag_set_taskmgr
+        || flag_unset_taskmgr;
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -945,6 +1252,10 @@ fn main() {
         } else if flag_remove_admin_boot {
             let _ = privileges::remove_elevated_boot_task();
             privileges::set_standard_boot(false);
+        } else if flag_set_taskmgr {
+            let _ = privileges::set_taskmgr_replaced(true);
+        } else if flag_unset_taskmgr {
+            let _ = privileges::set_taskmgr_replaced(false);
         }
         close_previous_instance_and_wait();
     }
@@ -952,11 +1263,15 @@ fn main() {
     unsafe {
         let _mutex = CreateMutexW(None, false, w!("Local\\LightPieSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if flag_settings
-                && let Ok(existing) = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
+            if let Ok(existing) = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
                 && !existing.0.is_null()
             {
-                let _ = PostMessageW(Some(existing), WM_LP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+                let _ = AllowSetForegroundWindow(u32::MAX);
+                if flag_monitor {
+                    let _ = PostMessageW(Some(existing), WM_LP_OPEN_MONITOR, WPARAM(0), LPARAM(0));
+                } else if flag_settings {
+                    let _ = PostMessageW(Some(existing), WM_LP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+                }
             }
             CoUninitialize();
             return;
@@ -969,6 +1284,9 @@ fn main() {
     let sys = SystemStatus::query();
 
     register_settings_class();
+    register_dock_classes();
+    register_launcher_class();
+    register_monitor_classes();
 
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let cursor_arrow = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
@@ -1038,7 +1356,7 @@ fn main() {
     widgets::volume::spawn_volume_watcher(hwnd_raw, WM_LP_VOLUME);
     widgets::network::spawn_network_watcher(hwnd_raw, WM_LP_NETWORK);
 
-    let (hook_fg, hook_name) = unsafe {
+    let (hook_fg, hook_name, hook_min) = unsafe {
         let h1 = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -1057,7 +1375,16 @@ fn main() {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        (h1, h2)
+        let h3 = SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        (h1, h2, h3)
     };
 
     let mut model = BarModel::default();
@@ -1100,6 +1427,29 @@ fn main() {
         }
     };
 
+    let sampler = SystemSampler::new();
+    let mut dock = DockController::new();
+    dock.sync(
+        hwnd,
+        WM_LP_OPEN_MONITOR,
+        WM_LP_OPEN_SETTINGS,
+        WM_LP_OPEN_LAUNCHER,
+        &cfg.dock,
+        appbar.fullscreen_hidden,
+    );
+
+    let mut widget = MonitorWidget::new();
+    widget.sync(
+        hwnd,
+        WM_LP_OPEN_MONITOR,
+        WM_LP_OPEN_SETTINGS,
+        WM_LP_WIDGET_POS_SAVED,
+        &cfg.monitor,
+        cfg.bar.height,
+        &sampler.snapshot,
+        appbar.fullscreen_hidden,
+    );
+
     let mut state = Box::new(AppState {
         hwnd,
         cfg,
@@ -1109,25 +1459,37 @@ fn main() {
         renderer,
         model,
         media_ctrl,
+        dock,
+        widget,
+        sampler,
+        sysmon_timer_active: false,
         settings_hwnd: None,
+        sysmon_hwnd: None,
+        launcher_hwnd: None,
         tracking_mouse: false,
         cursor_arrow,
         cursor_hand,
         hook_fg,
         hook_name,
+        hook_min,
+        dock_tick: 0,
         dev_notify,
     });
 
     state.redraw();
     state.schedule_clock_timer();
+    state.sync_sysmon_timer();
 
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     log_line(&format!(
-        "ready pid={} elevated={} boot={} admin_boot={} hwnd=0x{:X} visible={} size={}x{} dpi={}",
+        "ready pid={} elevated={} boot={} admin_boot={} taskmgr={} dock={} widget={} hwnd=0x{:X} visible={} size={}x{} dpi={}",
         std::process::id(),
         state.sys.is_elevated,
         state.sys.start_at_boot,
         state.sys.admin_at_boot,
+        state.sys.taskmgr_replaced,
+        state.cfg.dock.enabled,
+        state.cfg.monitor.show_widget,
         hwnd.0 as usize,
         visible,
         state.appbar.width,
@@ -1139,7 +1501,9 @@ fn main() {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         SetTimer(Some(hwnd), TIMER_TRIM_WS, 1800, None);
 
-        if flag_settings || is_handoff {
+        if flag_monitor {
+            let _ = PostMessageW(Some(hwnd), WM_LP_OPEN_MONITOR, WPARAM(0), LPARAM(0));
+        } else if flag_settings || is_handoff {
             let _ = PostMessageW(Some(hwnd), WM_LP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
         }
 

@@ -301,6 +301,12 @@ impl AppBarState {
                         | "Shell_SecondaryTrayWnd"
                         | "LightPieStatusBarClass"
                         | "LightPieSettingsClass"
+                        | "LightPieDockClass"
+                        | "LightPieDockBackdropClass"
+                        | "LightPieLeftIslandClass"
+                        | "LightPieLauncherClass"
+                        | "LightPieMonitorWidgetClass"
+                        | "LightPieSystemMonitorClass"
                 ) {
                     return false;
                 }

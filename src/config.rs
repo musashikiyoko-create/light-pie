@@ -36,6 +36,8 @@ impl Rgba {
 #[serde(default)]
 pub struct Config {
     pub bar: BarConfig,
+    pub dock: DockConfig,
+    pub monitor: MonitorConfig,
     pub theme: ThemeConfig,
     pub clock: ClockConfig,
     pub widgets: WidgetsConfig,
@@ -48,6 +50,35 @@ pub struct BarConfig {
     pub reserve_space: bool,
     pub always_on_top: bool,
     pub blur: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DockPin {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockConfig {
+    pub enabled: bool,
+    pub show_left_island: bool,
+    pub magnify: bool,
+    pub auto_hide: bool,
+    pub hide_windows_taskbar: bool,
+    pub icon_size: u32,
+    pub pins: Vec<DockPin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorConfig {
+    pub show_widget: bool,
+    pub widget_x: i32,
+    pub widget_y: i32,
+    pub replace_taskmgr: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +125,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bar: BarConfig::default(),
+            dock: DockConfig::default(),
+            monitor: MonitorConfig::default(),
             theme: ThemeConfig::default(),
             clock: ClockConfig::default(),
             widgets: WidgetsConfig::default(),
@@ -108,6 +141,42 @@ impl Default for BarConfig {
             reserve_space: true,
             always_on_top: true,
             blur: true,
+        }
+    }
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_left_island: true,
+            magnify: true,
+            auto_hide: false,
+            hide_windows_taskbar: true,
+            icon_size: 40,
+            pins: vec![
+                DockPin {
+                    name: "Files".into(),
+                    path: "explorer.exe".into(),
+                    args: String::new(),
+                },
+                DockPin {
+                    name: "Terminal".into(),
+                    path: "wt.exe".into(),
+                    args: String::new(),
+                },
+            ],
+        }
+    }
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            show_widget: true,
+            widget_x: -1,
+            widget_y: 52,
+            replace_taskmgr: true,
         }
     }
 }

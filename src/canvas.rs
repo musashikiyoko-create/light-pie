@@ -1,19 +1,18 @@
-use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CLIP_DEFAULT_PRECIS,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, GetDC, GetTextExtentPoint32W, GdiFlush,
-    HBITMAP, HDC, HFONT, HGDIOBJ, OUT_TT_PRECIS, ReleaseDC, SRCCOPY, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+    BLENDFUNCTION, BitBlt, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, GetDC,
+    GetTextExtentPoint32W, GdiFlush, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_TT_PRECIS, ReleaseDC,
+    SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::{PCWSTR, Result as WinResult};
 
 use crate::config::Rgba;
 
 /// Software 32-bit premultiplied BGRA canvas backed by a GDI DIB section.
-/// Shapes are drawn via signed distance fields; text is rasterized white-on-black
-/// into a reusable scratch DIB so grayscale antialiasing preserves alpha over DWM glass.
 pub struct Canvas {
     mem_dc: HDC,
     dib: HBITMAP,
@@ -146,6 +145,40 @@ impl Canvas {
                 0,
                 SRCCOPY,
             );
+        }
+    }
+
+    /// Presents this premultiplied BGRA surface directly to a WS_EX_LAYERED window.
+    pub fn present_layered(&self, hwnd: HWND, win_x: i32, win_y: i32) {
+        if self.phys_w <= 0 || self.phys_h <= 0 || self.dib.0.is_null() {
+            return;
+        }
+        let dst_pt = POINT { x: win_x, y: win_y };
+        let src_pt = POINT { x: 0, y: 0 };
+        let sz = SIZE {
+            cx: self.phys_w,
+            cy: self.phys_h,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let screen_dc = GetDC(None);
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                Some(screen_dc),
+                Some(&dst_pt),
+                Some(&sz),
+                Some(self.mem_dc),
+                Some(&src_pt),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            ReleaseDC(None, screen_dc);
         }
     }
 
@@ -303,6 +336,162 @@ impl Canvas {
         }
     }
 
+    /// Bilinearly scales and blends a premultiplied BGRA bitmap (e.g. a 48x48 app icon).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_bgra_scaled(
+        &mut self,
+        src: &[u32],
+        sw: i32,
+        sh: i32,
+        lx: f32,
+        ly: f32,
+        lw: f32,
+        lh: f32,
+        scale: f32,
+    ) {
+        if sw <= 0 || sh <= 0 || lw <= 0.0 || lh <= 0.0 || !self.is_ready() {
+            return;
+        }
+        let pl = lx * scale;
+        let pt = ly * scale;
+        let pw = (lw * scale).max(1.0);
+        let ph = (lh * scale).max(1.0);
+
+        let x0 = pl.floor().max(0.0) as i32;
+        let y0 = pt.floor().max(0.0) as i32;
+        let x1 = (pl + pw).ceil().min(self.phys_w as f32) as i32;
+        let y1 = (pt + ph).ceil().min(self.phys_h as f32) as i32;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+
+        let dst_w = self.phys_w as usize;
+        let dst =
+            unsafe { std::slice::from_raw_parts_mut(self.bits, dst_w * self.phys_h as usize) };
+        let swu = sw as usize;
+        let max_sx = (sw - 1) as f32;
+        let max_sy = (sh - 1) as f32;
+
+        for dy in y0..y1 {
+            let v = ((dy as f32 + 0.5 - pt) / ph) * (sh as f32) - 0.5;
+            let sy = v.clamp(0.0, max_sy);
+            let sy0 = sy.floor() as usize;
+            let sy1 = (sy0 + 1).min((sh - 1) as usize);
+            let fy = sy - sy0 as f32;
+            let drow = (dy as usize) * dst_w;
+
+            for dx in x0..x1 {
+                let u = ((dx as f32 + 0.5 - pl) / pw) * (sw as f32) - 0.5;
+                let sx = u.clamp(0.0, max_sx);
+                let sx0 = sx.floor() as usize;
+                let sx1 = (sx0 + 1).min((sw - 1) as usize);
+                let fx = sx - sx0 as f32;
+
+                let p00 = src[sy0 * swu + sx0];
+                let p10 = src[sy0 * swu + sx1];
+                let p01 = src[sy1 * swu + sx0];
+                let p11 = src[sy1 * swu + sx1];
+
+                if (p00 | p10 | p01 | p11) == 0 {
+                    continue;
+                }
+
+                let w00 = (1.0 - fx) * (1.0 - fy);
+                let w10 = fx * (1.0 - fy);
+                let w01 = (1.0 - fx) * fy;
+                let w11 = fx * fy;
+
+                let sa = ((((p00 >> 24) & 0xFF) as f32) * w00
+                    + (((p10 >> 24) & 0xFF) as f32) * w10
+                    + (((p01 >> 24) & 0xFF) as f32) * w01
+                    + (((p11 >> 24) & 0xFF) as f32) * w11
+                    + 0.5) as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let sr = ((((p00 >> 16) & 0xFF) as f32) * w00
+                    + (((p10 >> 16) & 0xFF) as f32) * w10
+                    + (((p01 >> 16) & 0xFF) as f32) * w01
+                    + (((p11 >> 16) & 0xFF) as f32) * w11
+                    + 0.5) as u32;
+                let sg = ((((p00 >> 8) & 0xFF) as f32) * w00
+                    + (((p10 >> 8) & 0xFF) as f32) * w10
+                    + (((p01 >> 8) & 0xFF) as f32) * w01
+                    + (((p11 >> 8) & 0xFF) as f32) * w11
+                    + 0.5) as u32;
+                let sb = (((p00 & 0xFF) as f32) * w00
+                    + ((p10 & 0xFF) as f32) * w10
+                    + ((p01 & 0xFF) as f32) * w01
+                    + ((p11 & 0xFF) as f32) * w11
+                    + 0.5) as u32;
+
+                let idx = drow + dx as usize;
+                dst[idx] = src_over_premul(dst[idx], sr.min(sa), sg.min(sa), sb.min(sa), sa.min(255));
+            }
+        }
+    }
+
+    /// Draws an Argus-style filled sparkline graph (soft translucent fill + crisp anti-aliased top stroke).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_sparkline(
+        &mut self,
+        lx: f32,
+        ly: f32,
+        lw: f32,
+        lh: f32,
+        samples: &[f32],
+        max_val: f32,
+        line_col: Rgba,
+        scale: f32,
+    ) {
+        if samples.len() < 2 || lw <= 2.0 || lh <= 2.0 || !self.is_ready() {
+            return;
+        }
+        let x0 = (lx * scale).floor().max(0.0) as i32;
+        let y0 = (ly * scale).floor().max(0.0) as i32;
+        let x1 = ((lx + lw) * scale).ceil().min(self.phys_w as f32) as i32;
+        let y1 = ((ly + lh) * scale).ceil().min(self.phys_h as f32) as i32;
+        if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            return;
+        }
+
+        let pw = (x1 - x0) as f32;
+        let ph = (y1 - y0) as f32;
+        let max_v = max_val.max(1.0);
+        let n = samples.len();
+        let w = self.phys_w as usize;
+        let buf = unsafe { std::slice::from_raw_parts_mut(self.bits, w * self.phys_h as usize) };
+        let stroke_half = (0.85 * scale).max(0.8);
+
+        for px in x0..x1 {
+            let t = ((px - x0) as f32 / (pw - 1.0).max(1.0)) * ((n - 1) as f32);
+            let i0 = (t.floor() as usize).min(n - 1);
+            let i1 = (i0 + 1).min(n - 1);
+            let frac = t - i0 as f32;
+            let val = samples[i0] * (1.0 - frac) + samples[i1] * frac;
+            let norm = (val / max_v).clamp(0.0, 1.0);
+            let curve_y = y1 as f32 - 1.0 - norm * (ph - 2.0);
+
+            for py in y0..y1 {
+                let pf = py as f32 + 0.5;
+                let dist = (pf - curve_y).abs();
+                let idx = (py as usize) * w + (px as usize);
+                if dist <= stroke_half + 0.7 {
+                    let cov = ((stroke_half + 0.7 - dist) / 1.2).clamp(0.0, 1.0);
+                    let a = (line_col.a as f32 * cov + 0.5) as u8;
+                    if a > 0 {
+                        buf[idx] = src_over(buf[idx], line_col.r, line_col.g, line_col.b, a);
+                    }
+                } else if pf > curve_y {
+                    // Subtle vertical gradient fill beneath the curve
+                    let depth = ((y1 as f32 - pf) / ph).clamp(0.0, 1.0);
+                    let a = (16.0 + depth * 42.0) as u8;
+                    buf[idx] = src_over(buf[idx], line_col.r, line_col.g, line_col.b, a);
+                }
+            }
+        }
+    }
+
     pub fn measure_text(&self, text: &str, font: HFONT, scale: f32) -> f32 {
         if text.is_empty() {
             return 0.0;
@@ -445,10 +634,21 @@ pub fn src_over(dst: u32, r: u8, g: u8, b: u8, a: u8) -> u32 {
         return (255u32 << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
     }
     let sa = a as u32;
-    let inv = 255 - sa;
     let sr = (r as u32 * sa + 127) / 255;
     let sg = (g as u32 * sa + 127) / 255;
     let sb = (b as u32 * sa + 127) / 255;
+    src_over_premul(dst, sr, sg, sb, sa)
+}
+
+#[inline(always)]
+pub fn src_over_premul(dst: u32, sr: u32, sg: u32, sb: u32, sa: u32) -> u32 {
+    if sa == 0 {
+        return dst;
+    }
+    if sa >= 255 {
+        return (255u32 << 24) | (sr.min(255) << 16) | (sg.min(255) << 8) | sb.min(255);
+    }
+    let inv = 255 - sa;
     let da = (dst >> 24) & 0xFF;
     let dr = (dst >> 16) & 0xFF;
     let dg = (dst >> 8) & 0xFF;

@@ -4,6 +4,28 @@ reserve_space = true
 always_on_top = true
 blur = true
 
+[dock]
+enabled = true
+show_left_island = true
+magnify = true
+auto_hide = false
+hide_windows_taskbar = true
+icon_size = 40
+
+[[dock.pins]]
+name = "Files"
+path = "explorer.exe"
+
+[[dock.pins]]
+name = "Terminal"
+path = "wt.exe"
+
+[monitor]
+show_widget = true
+widget_x = -1
+widget_y = 52
+replace_taskmgr = false
+
 [theme]
 background = "#18181C9E"
 border = "#FFFFFF16"

@@ -6,8 +6,9 @@ use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+    REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -17,6 +18,9 @@ use windows::core::PCWSTR;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "LightPie";
+const IFEO_TASKMGR_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
+const IFEO_DEBUGGER_VALUE: &str = "Debugger";
 pub const ADMIN_TASK_NAME: &str = "LightPieElevated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +28,7 @@ pub struct SystemStatus {
     pub is_elevated: bool,
     pub start_at_boot: bool,
     pub admin_at_boot: bool,
+    pub taskmgr_replaced: bool,
 }
 
 impl SystemStatus {
@@ -31,10 +36,12 @@ impl SystemStatus {
         let is_elevated = is_process_elevated();
         let admin_at_boot = has_elevated_boot_task();
         let std_boot = has_standard_boot_entry();
+        let taskmgr_replaced = is_taskmgr_replaced();
         Self {
             is_elevated,
             start_at_boot: admin_at_boot || std_boot,
             admin_at_boot,
+            taskmgr_replaced,
         }
     }
 }
@@ -61,7 +68,7 @@ pub fn is_process_elevated() -> bool {
 }
 
 pub fn has_standard_boot_entry() -> bool {
-    read_reg_string(RUN_KEY, RUN_VALUE)
+    read_reg_string(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE)
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false)
 }
@@ -75,14 +82,37 @@ pub fn has_elevated_boot_task() -> bool {
         .unwrap_or(false)
 }
 
+pub fn is_taskmgr_replaced() -> bool {
+    read_reg_string(HKEY_LOCAL_MACHINE, IFEO_TASKMGR_KEY, IFEO_DEBUGGER_VALUE)
+        .map(|s| s.to_lowercase().contains("lightpie.exe"))
+        .unwrap_or(false)
+}
+
+pub fn set_taskmgr_replaced(enabled: bool) -> bool {
+    if enabled {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let cmd = format!("\"{}\" --monitor", exe.display());
+        write_reg_string(
+            HKEY_LOCAL_MACHINE,
+            IFEO_TASKMGR_KEY,
+            IFEO_DEBUGGER_VALUE,
+            &cmd,
+        )
+    } else {
+        delete_reg_value(HKEY_LOCAL_MACHINE, IFEO_TASKMGR_KEY, IFEO_DEBUGGER_VALUE)
+    }
+}
+
 pub fn set_standard_boot(enabled: bool) {
     if enabled {
         if let Ok(exe) = std::env::current_exe() {
             let quoted = format!("\"{}\"", exe.display());
-            write_reg_string(RUN_KEY, RUN_VALUE, &quoted);
+            let _ = write_reg_string(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, &quoted);
         }
     } else {
-        delete_reg_value(RUN_KEY, RUN_VALUE);
+        let _ = delete_reg_value(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
     }
 }
 
@@ -125,7 +155,7 @@ pub fn install_elevated_boot_task() -> bool {
         .unwrap_or(false);
 
     if ok {
-        delete_reg_value(RUN_KEY, RUN_VALUE);
+        let _ = delete_reg_value(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
     }
     ok
 }
@@ -163,19 +193,11 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn read_reg_string(subkey: &str, value: &str) -> Option<String> {
+fn read_reg_string(root: HKEY, subkey: &str, value: &str) -> Option<String> {
     unsafe {
         let mut hkey = HKEY::default();
         let sk = to_wide(subkey);
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(sk.as_ptr()),
-            Some(0),
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
+        if RegOpenKeyExW(root, PCWSTR(sk.as_ptr()), Some(0), KEY_READ, &mut hkey).is_err() {
             return None;
         }
         let vn = to_wide(value);
@@ -214,12 +236,12 @@ fn read_reg_string(subkey: &str, value: &str) -> Option<String> {
     }
 }
 
-fn write_reg_string(subkey: &str, value: &str, data: &str) {
+fn write_reg_string(root: HKEY, subkey: &str, value: &str, data: &str) -> bool {
     unsafe {
         let mut hkey = HKEY::default();
         let sk = to_wide(subkey);
         if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(sk.as_ptr()),
             Some(0),
             None,
@@ -231,33 +253,27 @@ fn write_reg_string(subkey: &str, value: &str, data: &str) {
         )
         .is_err()
         {
-            return;
+            return false;
         }
         let vn = to_wide(value);
         let wd = to_wide(data);
         let bytes = std::slice::from_raw_parts(wd.as_ptr() as *const u8, wd.len() * 2);
-        let _ = RegSetValueExW(hkey, PCWSTR(vn.as_ptr()), Some(0), REG_SZ, Some(bytes));
+        let ok = RegSetValueExW(hkey, PCWSTR(vn.as_ptr()), Some(0), REG_SZ, Some(bytes)).is_ok();
         let _ = RegCloseKey(hkey);
+        ok
     }
 }
 
-fn delete_reg_value(subkey: &str, value: &str) {
+fn delete_reg_value(root: HKEY, subkey: &str, value: &str) -> bool {
     unsafe {
         let mut hkey = HKEY::default();
         let sk = to_wide(subkey);
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(sk.as_ptr()),
-            Some(0),
-            KEY_SET_VALUE,
-            &mut hkey,
-        )
-        .is_err()
-        {
-            return;
+        if RegOpenKeyExW(root, PCWSTR(sk.as_ptr()), Some(0), KEY_SET_VALUE, &mut hkey).is_err() {
+            return false;
         }
         let vn = to_wide(value);
-        let _ = RegDeleteValueW(hkey, PCWSTR(vn.as_ptr()));
+        let ok = RegDeleteValueW(hkey, PCWSTR(vn.as_ptr())).is_ok();
         let _ = RegCloseKey(hkey);
+        ok
     }
 }

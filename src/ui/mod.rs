@@ -28,6 +28,7 @@ pub enum HitId {
     Volume,
     Notifications,
     PowerToggle,
+    PowerMonitor,
     PowerSettings,
     PowerLock,
     PowerSleep,
@@ -456,11 +457,12 @@ impl Renderer {
             }
 
             if model.power_open {
-                let items: [(HitId, &str, &str, bool); 5] = [
+                let items: [(HitId, &str, &str, bool); 6] = [
                     (HitId::PowerQuit, "\u{E711}", "Quit", true),
                     (HitId::PowerReload, "\u{E72C}", "Reload", false),
                     (HitId::PowerSleep, "\u{E708}", "Sleep", false),
                     (HitId::PowerLock, "\u{E72E}", "Lock", false),
+                    (HitId::PowerMonitor, "\u{E9D9}", "Monitor", false),
                     (HitId::PowerSettings, "\u{E713}", "Settings", false),
                 ];
                 for (id, icon, label, is_danger) in items {
