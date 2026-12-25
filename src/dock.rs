@@ -116,6 +116,7 @@ struct DockWinState {
     bar_hwnd: HWND,
     open_monitor_msg: u32,
     open_settings_msg: u32,
+    open_files_msg: u32,
     cfg: DockConfig,
     dpi: u32,
     mon: RECT,
@@ -204,6 +205,7 @@ impl DockController {
         open_monitor_msg: u32,
         open_settings_msg: u32,
         open_launcher_msg: u32,
+        open_files_msg: u32,
         cfg: &DockConfig,
         fullscreen_hidden: bool,
     ) {
@@ -219,6 +221,7 @@ impl DockController {
                 bar_hwnd,
                 open_monitor_msg,
                 open_settings_msg,
+                open_files_msg,
                 cfg,
                 fullscreen_hidden,
             );
@@ -725,6 +728,7 @@ fn create_dock_window(
     bar_hwnd: HWND,
     open_monitor_msg: u32,
     open_settings_msg: u32,
+    open_files_msg: u32,
     cfg: &DockConfig,
     fullscreen_hidden: bool,
 ) -> Option<HWND> {
@@ -753,6 +757,7 @@ fn create_dock_window(
         bar_hwnd,
         open_monitor_msg,
         open_settings_msg,
+        open_files_msg,
         cfg.clone(),
         fullscreen_hidden,
     ) else {
@@ -783,6 +788,7 @@ impl DockWinState {
         bar_hwnd: HWND,
         open_monitor_msg: u32,
         open_settings_msg: u32,
+        open_files_msg: u32,
         cfg: DockConfig,
         fullscreen_hidden: bool,
     ) -> WinResult<Self> {
@@ -798,6 +804,7 @@ impl DockWinState {
             bar_hwnd,
             open_monitor_msg,
             open_settings_msg,
+            open_files_msg,
             cfg,
             dpi,
             mon,
@@ -1202,9 +1209,14 @@ impl DockWinState {
             let name = self.items[idx].name.clone();
             let hwnd = self.items[idx].running_hwnd;
 
+            let icon_lookup_path = if path == "lightpie://files" {
+                "explorer.exe"
+            } else {
+                path.as_str()
+            };
             if path.starts_with("shell:") && name.to_lowercase().contains("omen") {
                 self.draw_builtin_omen_icon(ix, iy, sz, scale);
-            } else if let Some(bmp) = self.icons.get_for_path(&key, &path, hwnd) {
+            } else if let Some(bmp) = self.icons.get_for_path(&key, icon_lookup_path, hwnd) {
                 if item_scale > 1.08 || bounce_y > 1.0 {
                     self.canvas.fill_rounded_rect(
                         ix + sz * 0.14,
@@ -1385,6 +1397,23 @@ impl DockWinState {
         let running = item.running_hwnd;
         let is_fg = item.is_foreground;
 
+        if path == "lightpie://files" {
+            item.bounce_t = 0.75;
+            self.start_anim();
+            if force_new {
+                actions::open_shell_target("explorer.exe");
+            } else {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(self.bar_hwnd),
+                        self.open_files_msg,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            return;
+        }
         if path == "lightpie://monitor" {
             item.bounce_t = 0.75;
             self.start_anim();
@@ -1713,6 +1742,7 @@ unsafe extern "system" fn enum_window_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
                     | "LightPieDockBackdropClass"
                     | "LightPieLeftIslandClass"
                     | "LightPieLauncherClass"
+                    | "LightPieFilesClass"
                     | "LightPieMonitorWidgetClass"
                     | "LightPieSettingsClass"
                     | "LightPieSystemMonitorClass"

@@ -85,6 +85,7 @@ pub enum SettingAction {
     OpenSystemMonitor = 35,
     ResetWidgetPosition = 36,
     ToggleDockLeftIsland = 37,
+    ToggleDefaultFiles = 38,
 }
 
 impl SettingAction {
@@ -127,6 +128,7 @@ impl SettingAction {
             35 => Self::OpenSystemMonitor,
             36 => Self::ResetWidgetPosition,
             37 => Self::ToggleDockLeftIsland,
+            38 => Self::ToggleDefaultFiles,
             _ => return None,
         })
     }
@@ -594,9 +596,9 @@ impl SettingsWinState {
                     scale,
                 );
 
-                let list_y = cy + 36.0;
-                let row_h = 54.0;
-                self.draw_list_frame(cx, list_y, cw, row_h * 4.0, bg_row, divider, scale);
+                let list_y = cy + 34.0;
+                let row_h = 52.0;
+                self.draw_list_frame(cx, list_y, cw, row_h * 5.0, bg_row, divider, scale);
 
                 // Row 0: Administrator privileges (plain row, no shield hero card)
                 self.canvas.draw_text(
@@ -693,6 +695,22 @@ impl SettingsWinState {
                     list_y + row_h * 3.0,
                     cw,
                     row_h,
+                    "Default file manager (Win+E)",
+                    "Open folders in Light Pie Files instead of Explorer",
+                    self.sys.files_default,
+                    Hit::Action(SettingAction::ToggleDefaultFiles),
+                    text,
+                    muted,
+                    accent,
+                    bg_hover,
+                    scale,
+                );
+                self.draw_divider(cx, list_y + row_h * 4.0, cw, divider, scale);
+                self.draw_toggle_row(
+                    cx,
+                    list_y + row_h * 4.0,
+                    cw,
+                    row_h,
                     "Keep bar on top",
                     "Auto-hides in fullscreen",
                     self.cfg.bar.always_on_top,
@@ -704,7 +722,7 @@ impl SettingsWinState {
                     scale,
                 );
 
-                let reload_y = list_y + row_h * 4.0 + 16.0;
+                let reload_y = list_y + row_h * 5.0 + 14.0;
                 self.draw_button(
                     cx,
                     reload_y,

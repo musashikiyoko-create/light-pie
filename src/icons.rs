@@ -5,9 +5,12 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
     DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
-use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SearchPathW};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, SearchPathW,
+};
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW,
+    ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DI_NORMAL, DestroyIcon, DrawIconEx, GCLP_HICON, GetClassLongPtrW, HICON, ICON_BIG, ICON_SMALL2,
@@ -45,6 +48,51 @@ impl IconCache {
             self.entries.insert(key.to_string(), bmp);
         }
         self.entries.get(key).and_then(|o| o.as_ref())
+    }
+
+    /// Fast extension/type cached Windows icon (zero disk hit per file, zero XAML DLLs).
+    pub fn get_for_file_type(&mut self, ext_lower: &str, is_dir: bool) -> Option<&IconBitmap> {
+        let key = if is_dir {
+            "ft:__dir__".to_string()
+        } else if ext_lower.is_empty() {
+            "ft:__file__".to_string()
+        } else {
+            format!("ft:.{ext_lower}")
+        };
+        if !self.entries.contains_key(&key) {
+            let dummy = if is_dir {
+                "folder".to_string()
+            } else if ext_lower.is_empty() {
+                "file".to_string()
+            } else {
+                format!("file.{ext_lower}")
+            };
+            let attr = if is_dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            };
+            let wide: Vec<u16> = dummy.encode_utf16().chain(std::iter::once(0)).collect();
+            let bmp = unsafe {
+                let mut sfi = SHFILEINFOW::default();
+                let res = SHGetFileInfoW(
+                    PCWSTR(wide.as_ptr()),
+                    attr,
+                    Some(&mut sfi),
+                    std::mem::size_of::<SHFILEINFOW>() as u32,
+                    SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
+                );
+                if res != 0 && !sfi.hIcon.0.is_null() {
+                    let b = hicon_to_premul_bgra(sfi.hIcon, 48);
+                    let _ = DestroyIcon(sfi.hIcon);
+                    b
+                } else {
+                    None
+                }
+            };
+            self.entries.insert(key.clone(), bmp);
+        }
+        self.entries.get(&key).and_then(|o| o.as_ref())
     }
 }
 

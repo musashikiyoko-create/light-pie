@@ -1,6 +1,6 @@
 # Light Pie
 
-A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 725 KB executable.
+A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, tabbed frosted file manager, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 769 KB executable.
 
 Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and GDI with no DirectX, Direct2D, DirectWrite, GPUI, or WebView2 dependencies.
 
@@ -12,8 +12,11 @@ Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and
 
 - **Top status bar**: AppBar-docked acrylic bar with Start button, active window title, clock, SMTC media controls (with YouTube next/previous fallback), dynamic Bluetooth Classic/BLE device icons with one-tap mute or disconnect, Wi-Fi, volume mute/scroll, notifications, and power strip.
 - **Floating dock & launcher**: Bottom-left Windows Start + Search pill island opening a custom frosted launcher (pinned apps, all Start Menu apps, recent files, live app/file search, inline math) paired with a centered full-pill dock featuring parabolic cursor magnification, launch bounce, and active window indicators.
+- **Files (`Win+E`)**: Built-in tabbed frosted-glass file manager with Quick Access, drive capacity bars, clickable breadcrumbs, sortable columns, live type-to-filter, Recycle Bin delete, and one-click Terminal launch. Destroys its window surface on close so it uses zero RAM when closed, with unified Light Pie Settings (no competing dock toggles).
 - **Desktop monitor strip**: Draggable compact 3-gauge vertical bar strip (`CPU | Memory | GPU`) that hides automatically during fullscreen games and videos.
 - **System Monitor (`Ctrl+Shift+Esc`)**: Optional Task Manager replacement with CPU, memory, and NVIDIA GPU (`nvml.dll`) live curves, search filter, sortable process table with heatmap shading, and quick process termination. Destroys its window surface on close so it uses zero RAM when closed.
+
+![Light Pie Files](assets/files.png)
 
 ![Light Pie System Monitor](assets/monitor.png)
 
@@ -26,7 +29,7 @@ Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and
 1. Download `lightpie.exe` from the [latest release](https://github.com/musashikiyoko-create/light-pie/releases/latest) and place it in any permanent folder (for example `C:\Tools\LightPie\`).
 2. Run `lightpie.exe`. On first run it starts with the top bar, bottom dock, Start/Search island, and desktop monitor strip enabled.
 3. Right-click empty space on the top bar or dock (or click the gear icon in the launcher / System Monitor) to open **Settings**:
-   - **General**: Turn on **Start with Windows** (and **Start elevated** to register a logon task that skips UAC on sign-in).
+   - **General**: Turn on **Start with Windows**, **Start elevated** (registers a logon task that skips UAC on sign-in), and **Default file manager (`Win+E`)** if you want Light Pie Files to replace Explorer / RustyFiles.
    - **Bar**: Adjust blur, bar height, and 24-hour clock.
    - **Dock**: Toggle the dock, Start and search island, hover magnification, auto-hide, icon size, or **Hide Windows taskbar** (restores automatically if you turn it off or quit).
    - **Monitor**: Toggle the desktop monitor strip and **Replace Task Manager** (`Ctrl+Shift+Esc`).
@@ -63,7 +66,7 @@ icon_size = 40
 
 [[dock.pins]]
 name = "Files"
-path = "explorer.exe"
+path = "lightpie://files"
 
 [[dock.pins]]
 name = "Terminal"
@@ -82,12 +85,12 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 
 ![Resource usage comparison](assets/benchmarks.svg)
 
-| Metric | Light Pie (all-in-one) | Argus | RustyFiles Dock | Combined (YASB + Dock + Argus) |
+| Metric | Light Pie (all-in-one) | Argus | RustyFiles (Files + Dock) | Combined (YASB + RustyFiles + Argus) |
 | --- | --- | --- | --- | --- |
-| Working set (idle) | 5.0 MB | 85.5 MB | 80.1 MB | ~245 MB |
-| Private memory (idle) | 29.2 MB* | 276 MB | 559 MB | ~835+ MB |
-| Executable / bundle | 725 KB | 60.8 MB | 94.1 MB | ~245 MB |
-| Idle CPU (4s window) | 0.00% | ~0.5-1% | ~1-3% | ~2-4% |
+| Working set (idle) | 5.5 MB | 85.5 MB | 80.1 MB | ~245 MB |
+| Private memory (idle) | 28.6 MB* | 276 MB | 559 MB | ~835+ MB |
+| Executable / bundle | 769 KB | 60.8 MB | 94.1 MB | ~245 MB |
+| Idle CPU (3-4s window) | 0.00% | ~0.5-1% | ~1-3% | ~2-4% |
 
 \*Includes ~23.5 MB mapped by NVIDIA `nvml.dll` when GPU sensors are present. Without NVML (or bar-only), Light Pie sits around ~4.4-6 MB private memory. Measured on Windows 11 26H2 (2880x1800 at 125% DPI).
 
@@ -113,12 +116,14 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 - **Left island (Windows icon / Search)**: Left-click opens the custom Start & Search launcher; right-click opens Windows Start.
 - **Launcher**: Start typing anywhere to search installed apps, recent files, or evaluate math (`Up`/`Down` + `Enter`, `Esc` to close).
 - **Center dock**: Left-click launches or focuses/minimizes a running app; middle-click opens a new instance; right-click closes a running app (or opens Settings on empty space).
+- **Files (`Win+E`)**: `Ctrl+T` new tab, `Ctrl+W` close tab, `Ctrl+Shift+N` new folder, `Alt+Left`/`Right`/`Up` or `Backspace` to navigate, `Delete` to send to Recycle Bin, middle-click a folder to open in a new tab, right-click an item to reveal in Windows Explorer, or start typing in any folder to filter live.
 - **Desktop monitor strip**: Drag to move (position is saved); click to open System Monitor; right-click for Settings.
 - **System Monitor (`Ctrl+Shift+Esc`)**: Type to filter by name or PID, click column headers (`Name`, `CPU`, `Memory`) to sort, click a row and press `Delete` or click **End task** (or right-click a row) to terminate.
 - **Fullscreen apps**: The bar, dock, left island, and desktop monitor strip hide automatically on `ABN_FULLSCREENAPP`, pause hardware polling while fullscreen, and restore when fullscreen exits.
 
 ## CLI flags
 
+- `lightpie.exe --files [path]`: Open or focus the built-in file manager (optionally at a folder path; used by the `Win+E` handler).
 - `lightpie.exe --settings`: Open or focus Settings in the running instance.
 - `lightpie.exe --monitor`: Open or focus System Monitor (used by the Task Manager IFEO hook).
 

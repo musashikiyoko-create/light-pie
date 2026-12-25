@@ -4,6 +4,7 @@ mod appbar;
 mod canvas;
 mod config;
 mod dock;
+mod files_ui;
 mod icons;
 mod launcher;
 mod monitor_ui;
@@ -14,10 +15,11 @@ mod ui;
 mod widgets;
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient,
@@ -35,25 +37,27 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DBT_DEVTYP_DEVICEINTERFACE,
-    DEV_BROADCAST_DEVICEINTERFACE_W, DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
-    DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GWLP_USERDATA, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, HCURSOR, HDEVNOTIFY, HTCLIENT, IDC_ARROW, IDC_HAND, IsWindowVisible,
-    KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, OBJID_WINDOW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterDeviceNotificationW, SetCursor, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, UnregisterDeviceNotification, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_POPUP, WS_VISIBLE,
+    AllowSetForegroundWindow, CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW,
+    DBT_DEVTYP_DEVICEINTERFACE, DEV_BROADCAST_DEVICEINTERFACE_W,
+    DEVICE_NOTIFY_ALL_INTERFACE_CLASSES, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GWLP_USERDATA,
+    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HCURSOR, HDEVNOTIFY, HTCLIENT, IDC_ARROW,
+    IDC_HAND, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, MSGFLT_ALLOW,
+    OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterDeviceNotificationW,
+    SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, TranslateMessage,
+    UnregisterDeviceNotification, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
 use crate::appbar::{APPBAR_CALLBACK_MSG, AppBarState, primary_monitor_rect};
 use crate::config::{Config, ResolvedTheme, config_path, load_config, save_config};
 use crate::dock::{DockController, register_dock_classes};
+use crate::files_ui::{open_or_focus_files, register_files_class};
 use crate::launcher::{register_launcher_class, toggle_or_open_launcher};
 use crate::monitor_ui::{
     MonitorWidget, open_or_focus_system_monitor, register_monitor_classes, update_system_monitor,
@@ -82,6 +86,17 @@ const WM_LP_REFRESH_PROCS: u32 = WM_APP + 12;
 const WM_LP_DOCK_SYNC: u32 = WM_APP + 13;
 const WM_LP_OPEN_LAUNCHER: u32 = WM_APP + 14;
 const WM_LP_LAUNCHER_CLOSED: u32 = WM_APP + 15;
+const WM_LP_OPEN_FILES: u32 = WM_APP + 16;
+const WM_LP_FILES_CLOSED: u32 = WM_APP + 17;
+
+const COPYDATA_OPEN_FILES: usize = 0x4C50_0001;
+
+#[repr(C)]
+struct CopyDataStruct {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *const u8,
+}
 
 const TIMER_CLOCK: usize = 1;
 const TIMER_TRIM_WS: usize = 2;
@@ -108,6 +123,7 @@ struct AppState {
     settings_hwnd: Option<HWND>,
     sysmon_hwnd: Option<HWND>,
     launcher_hwnd: Option<HWND>,
+    files_hwnd: Option<HWND>,
     tracking_mouse: bool,
     cursor_arrow: HCURSOR,
     cursor_hand: HCURSOR,
@@ -219,8 +235,19 @@ impl AppState {
             WM_LP_LAUNCHER_CLOSED,
             WM_LP_OPEN_SETTINGS,
             WM_LP_OPEN_MONITOR,
+            WM_LP_OPEN_FILES,
             &self.cfg.dock.pins,
             focus_search,
+        );
+    }
+
+    fn open_files(&mut self, initial_path: Option<PathBuf>) {
+        open_or_focus_files(
+            &mut self.files_hwnd,
+            self.hwnd,
+            WM_LP_FILES_CLOSED,
+            WM_LP_OPEN_SETTINGS,
+            initial_path,
         );
     }
 
@@ -234,6 +261,9 @@ impl AppState {
             }
             if let Some(lh) = self.launcher_hwnd.take() {
                 let _ = DestroyWindow(lh);
+            }
+            if let Some(fh) = self.files_hwnd.take() {
+                let _ = DestroyWindow(fh);
             }
         }
         self.widget.destroy();
@@ -394,6 +424,11 @@ impl AppState {
                 cfg_changed = true;
                 sync_dock = true;
             }
+            SettingAction::ToggleDefaultFiles => {
+                let target = !self.sys.files_default;
+                let _ = privileges::set_files_default(target);
+                self.sys = SystemStatus::query();
+            }
             SettingAction::ToggleDockMagnify => {
                 self.cfg.dock.magnify = !self.cfg.dock.magnify;
                 cfg_changed = true;
@@ -483,6 +518,7 @@ impl AppState {
                 WM_LP_OPEN_MONITOR,
                 WM_LP_OPEN_SETTINGS,
                 WM_LP_OPEN_LAUNCHER,
+                WM_LP_OPEN_FILES,
                 &self.cfg.dock,
                 self.appbar.fullscreen_hidden,
             );
@@ -627,7 +663,9 @@ impl AppState {
         };
         match hit {
             HitId::Home => {
-                if !self.cfg.widgets.file_manager_path.is_empty() {
+                if self.cfg.widgets.file_manager_path == "lightpie://files" {
+                    self.open_files(None);
+                } else if !self.cfg.widgets.file_manager_path.is_empty() {
                     widgets::actions::open_shell_target(&self.cfg.widgets.file_manager_path);
                 }
             }
@@ -711,6 +749,7 @@ impl AppState {
             WM_LP_OPEN_MONITOR,
             WM_LP_OPEN_SETTINGS,
             WM_LP_OPEN_LAUNCHER,
+            WM_LP_OPEN_FILES,
             &self.cfg.dock,
             self.appbar.fullscreen_hidden,
         );
@@ -1078,6 +1117,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
 
+        WM_LP_OPEN_FILES => {
+            state.open_files(None);
+            LRESULT(0)
+        }
+
+        WM_LP_FILES_CLOSED => {
+            state.files_hwnd = None;
+            trim_working_set();
+            LRESULT(0)
+        }
+
+        WM_COPYDATA => {
+            if lparam.0 != 0 {
+                let cds = unsafe { &*(lparam.0 as *const CopyDataStruct) };
+                if cds.dw_data == COPYDATA_OPEN_FILES {
+                    let path_opt = if cds.cb_data > 0 && !cds.lp_data.is_null() {
+                        let slice =
+                            unsafe { std::slice::from_raw_parts(cds.lp_data, cds.cb_data as usize) };
+                        let s = String::from_utf8_lossy(slice).trim().to_string();
+                        if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+                    } else {
+                        None
+                    };
+                    state.open_files(path_opt);
+                    return LRESULT(1);
+                }
+            }
+            LRESULT(0)
+        }
+
         WM_LP_REFRESH_PROCS => {
             if state.sysmon_hwnd.is_some() {
                 let procs = state.sampler.sample_processes();
@@ -1225,6 +1294,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag_settings = args.iter().any(|a| a == "--settings");
     let flag_monitor = args.iter().any(|a| a == "--monitor");
+    let files_arg_idx = args.iter().position(|a| a == "--files");
+    let flag_files = files_arg_idx.is_some();
+    let files_initial_path: Option<PathBuf> = files_arg_idx
+        .and_then(|i| args.get(i + 1))
+        .filter(|s| !s.starts_with("--") && !s.trim().is_empty())
+        .map(|s| PathBuf::from(s.trim().trim_matches('"')));
     let flag_elevate_setup = args.iter().any(|a| a == "--elevate-setup");
     let flag_elevate_only = args.iter().any(|a| a == "--elevate-only");
     let flag_disable_admin_boot = args.iter().any(|a| a == "--disable-admin-boot");
@@ -1261,13 +1336,43 @@ fn main() {
     }
 
     unsafe {
-        let _mutex = CreateMutexW(None, false, w!("Local\\LightPieSingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(existing) = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
-                && !existing.0.is_null()
-            {
+        let existing_win = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
+            .ok()
+            .filter(|h| !h.0.is_null());
+        let mutex_res = CreateMutexW(None, false, w!("Local\\LightPieSingleInstance"));
+        let err = GetLastError();
+        let already_running = existing_win.is_some()
+            || mutex_res.is_err()
+            || err == ERROR_ALREADY_EXISTS
+            || err == ERROR_ACCESS_DENIED;
+        if already_running {
+            if let Some(existing) = existing_win.or_else(|| {
+                FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
+                    .ok()
+                    .filter(|h| !h.0.is_null())
+            }) {
                 let _ = AllowSetForegroundWindow(u32::MAX);
-                if flag_monitor {
+                if flag_files {
+                    let path_bytes = files_initial_path
+                        .as_ref()
+                        .map(|p| p.display().to_string().into_bytes())
+                        .unwrap_or_default();
+                    let cds = CopyDataStruct {
+                        dw_data: COPYDATA_OPEN_FILES,
+                        cb_data: path_bytes.len() as u32,
+                        lp_data: if path_bytes.is_empty() {
+                            std::ptr::null()
+                        } else {
+                            path_bytes.as_ptr()
+                        },
+                    };
+                    let _ = SendMessageW(
+                        existing,
+                        WM_COPYDATA,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(&cds as *const CopyDataStruct as isize)),
+                    );
+                } else if flag_monitor {
                     let _ = PostMessageW(Some(existing), WM_LP_OPEN_MONITOR, WPARAM(0), LPARAM(0));
                 } else if flag_settings {
                     let _ = PostMessageW(Some(existing), WM_LP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
@@ -1276,6 +1381,7 @@ fn main() {
             CoUninitialize();
             return;
         }
+        let _mutex = mutex_res;
     }
 
     reset_log();
@@ -1286,6 +1392,7 @@ fn main() {
     register_settings_class();
     register_dock_classes();
     register_launcher_class();
+    register_files_class();
     register_monitor_classes();
 
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
@@ -1332,6 +1439,18 @@ fn main() {
     };
 
     MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+    // Allow non-elevated callers (Explorer Win+E, Ctrl+Shift+Esc, CLI flags) to message an elevated instance.
+    unsafe {
+        for msg in [
+            WM_COPYDATA,
+            WM_LP_OPEN_FILES,
+            WM_LP_OPEN_SETTINGS,
+            WM_LP_OPEN_MONITOR,
+            WM_LP_OPEN_LAUNCHER,
+        ] {
+            let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
+        }
+    }
 
     let appbar = AppBarState::new(
         hwnd,
@@ -1434,6 +1553,7 @@ fn main() {
         WM_LP_OPEN_MONITOR,
         WM_LP_OPEN_SETTINGS,
         WM_LP_OPEN_LAUNCHER,
+        WM_LP_OPEN_FILES,
         &cfg.dock,
         appbar.fullscreen_hidden,
     );
@@ -1466,6 +1586,7 @@ fn main() {
         settings_hwnd: None,
         sysmon_hwnd: None,
         launcher_hwnd: None,
+        files_hwnd: None,
         tracking_mouse: false,
         cursor_arrow,
         cursor_hand,
@@ -1496,6 +1617,10 @@ fn main() {
         state.appbar.height,
         state.appbar.dpi,
     ));
+
+    if flag_files {
+        state.open_files(files_initial_path);
+    }
 
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);

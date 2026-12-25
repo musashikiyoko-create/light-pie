@@ -14,7 +14,7 @@ icon_size = 40
 
 [[dock.pins]]
 name = "Files"
-path = "explorer.exe"
+path = "lightpie://files"
 
 [[dock.pins]]
 name = "Terminal"
@@ -55,4 +55,4 @@ volume = true
 power_menu = true
 active_window_max_len = 44
 media_max_len = 28
-file_manager_path = "explorer.exe"
+file_manager_path = "lightpie://files"

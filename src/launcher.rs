@@ -135,6 +135,7 @@ struct LauncherState {
     closed_msg: u32,
     open_settings_msg: u32,
     open_monitor_msg: u32,
+    open_files_msg: u32,
     dpi: u32,
     user_name: String,
     pinned: Vec<AppEntry>,
@@ -180,6 +181,7 @@ pub fn toggle_or_open_launcher(
     closed_msg: u32,
     open_settings_msg: u32,
     open_monitor_msg: u32,
+    open_files_msg: u32,
     pins: &[DockPin],
     focus_search: bool,
 ) {
@@ -268,7 +270,7 @@ pub fn toggle_or_open_launcher(
 
     let pinned: Vec<AppEntry> = pins
         .iter()
-        .filter(|p| !p.path.starts_with("lightpie://"))
+        .filter(|p| !p.path.starts_with("lightpie://") || p.path == "lightpie://files")
         .map(|p| AppEntry {
             name: p.name.clone(),
             path: p.path.clone(),
@@ -288,6 +290,7 @@ pub fn toggle_or_open_launcher(
         closed_msg,
         open_settings_msg,
         open_monitor_msg,
+        open_files_msg,
         dpi,
         user_name,
         pinned,
@@ -358,6 +361,7 @@ impl LauncherState {
 
         // Built-in quick actions
         let builtins = [
+            ("Files", "lightpie://files", "Light Pie"),
             ("System Monitor", "lightpie://monitor", "Light Pie"),
             ("Light Pie Settings", "lightpie://settings", "Light Pie"),
             ("Windows Settings", "ms-settings:", "System"),
@@ -1076,11 +1080,16 @@ impl LauncherState {
             }
             return;
         }
-        let key = format!("ln:{}", path.to_lowercase());
-        if !path.is_empty()
-            && !path.starts_with("lightpie://")
-            && !path.starts_with("ms-settings:")
-            && let Some(bmp) = self.icons.get_for_path(&key, path, None)
+        let lookup = if path == "lightpie://files" {
+            "explorer.exe"
+        } else {
+            path
+        };
+        let key = format!("ln:{}", lookup.to_lowercase());
+        if !lookup.is_empty()
+            && !lookup.starts_with("lightpie://")
+            && !lookup.starts_with("ms-settings:")
+            && let Some(bmp) = self.icons.get_for_path(&key, lookup, None)
         {
             self.canvas
                 .draw_bgra_scaled(&bmp.pixels, bmp.w, bmp.h, x, y, sz, sz, scale);
@@ -1140,6 +1149,18 @@ impl LauncherState {
 
     fn launch_entry(&self, entry: &AppEntry, hwnd: HWND) {
         if entry.path.is_empty() {
+            return;
+        }
+        if entry.path == "lightpie://files" {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.bar_hwnd),
+                    self.open_files_msg,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                let _ = DestroyWindow(hwnd);
+            }
             return;
         }
         if entry.path == "lightpie://monitor" {

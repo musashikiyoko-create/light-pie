@@ -7,8 +7,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-    REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW,
+    REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -21,6 +21,11 @@ const RUN_VALUE: &str = "LightPie";
 const IFEO_TASKMGR_KEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
 const IFEO_DEBUGGER_VALUE: &str = "Debugger";
+const FILES_FOLDER_CMD_KEY: &str = r"Software\Classes\Folder\shell\open\command";
+const FILES_WINE_CMD_KEY: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
+const FILES_WINE_CLSID_KEY: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 pub const ADMIN_TASK_NAME: &str = "LightPieElevated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +34,7 @@ pub struct SystemStatus {
     pub start_at_boot: bool,
     pub admin_at_boot: bool,
     pub taskmgr_replaced: bool,
+    pub files_default: bool,
 }
 
 impl SystemStatus {
@@ -37,11 +43,13 @@ impl SystemStatus {
         let admin_at_boot = has_elevated_boot_task();
         let std_boot = has_standard_boot_entry();
         let taskmgr_replaced = is_taskmgr_replaced();
+        let files_default = is_files_default();
         Self {
             is_elevated,
             start_at_boot: admin_at_boot || std_boot,
             admin_at_boot,
             taskmgr_replaced,
+            files_default,
         }
     }
 }
@@ -102,6 +110,32 @@ pub fn set_taskmgr_replaced(enabled: bool) -> bool {
         )
     } else {
         delete_reg_value(HKEY_LOCAL_MACHINE, IFEO_TASKMGR_KEY, IFEO_DEBUGGER_VALUE)
+    }
+}
+
+pub fn is_files_default() -> bool {
+    read_reg_string(HKEY_CURRENT_USER, FILES_WINE_CMD_KEY, "")
+        .map(|s| s.to_lowercase().contains("lightpie.exe"))
+        .unwrap_or(false)
+}
+
+/// Registers or unregisters Light Pie Files as the Win+E and folder open handler (HKCU only).
+pub fn set_files_default(enabled: bool) -> bool {
+    if enabled {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let cmd_folder = format!("\"{}\" --files \"%1\"", exe.display());
+        let cmd_wine = format!("\"{}\" --files", exe.display());
+        let ok1 = write_reg_string(HKEY_CURRENT_USER, FILES_FOLDER_CMD_KEY, "", &cmd_folder)
+            && write_reg_string(HKEY_CURRENT_USER, FILES_FOLDER_CMD_KEY, "DelegateExecute", "");
+        let ok2 = write_reg_string(HKEY_CURRENT_USER, FILES_WINE_CMD_KEY, "", &cmd_wine)
+            && write_reg_string(HKEY_CURRENT_USER, FILES_WINE_CMD_KEY, "DelegateExecute", "");
+        ok1 && ok2
+    } else {
+        delete_reg_tree(HKEY_CURRENT_USER, r"Software\Classes\Folder");
+        delete_reg_tree(HKEY_CURRENT_USER, FILES_WINE_CLSID_KEY);
+        true
     }
 }
 
@@ -275,5 +309,12 @@ fn delete_reg_value(root: HKEY, subkey: &str, value: &str) -> bool {
         let ok = RegDeleteValueW(hkey, PCWSTR(vn.as_ptr())).is_ok();
         let _ = RegCloseKey(hkey);
         ok
+    }
+}
+
+fn delete_reg_tree(root: HKEY, subkey: &str) {
+    unsafe {
+        let sk = to_wide(subkey);
+        let _ = RegDeleteTreeW(root, PCWSTR(sk.as_ptr()));
     }
 }

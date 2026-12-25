@@ -305,6 +305,7 @@ impl AppBarState {
                         | "LightPieDockBackdropClass"
                         | "LightPieLeftIslandClass"
                         | "LightPieLauncherClass"
+                        | "LightPieFilesClass"
                         | "LightPieMonitorWidgetClass"
                         | "LightPieSystemMonitorClass"
                 ) {

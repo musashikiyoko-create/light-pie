@@ -157,7 +157,7 @@ impl Default for DockConfig {
             pins: vec![
                 DockPin {
                     name: "Files".into(),
-                    path: "explorer.exe".into(),
+                    path: "lightpie://files".into(),
                     args: String::new(),
                 },
                 DockPin {
