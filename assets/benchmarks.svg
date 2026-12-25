@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="360" viewBox="0 0 820 360" role="img" aria-label="Light Pie memory and binary size comparison">
+  <style>
+    .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+    .card { fill: #161b22; stroke: #21262d; stroke-width: 1; }
+    .title { font: 600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+    .sub { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
+    .sec { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; letter-spacing: 0.6px; }
+    .lbl { font: 500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c9d1d9; }
+    .lbl-hi { font: 600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f0f6fc; }
+    .val { font: 500 12px ui-monospace, SFMono-Regular, Consolas, monospace; fill: #8b949e; }
+    .val-hi { font: 600 12px ui-monospace, SFMono-Regular, Consolas, monospace; fill: #4cc2ff; }
+    .track { fill: #21262d; }
+    .bar-lp { fill: #4cc2ff; }
+    .bar-mid { fill: #586374; }
+    .bar-hi { fill: #3b434f; }
+    .foot { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #6e7681; }
+  </style>
+
+  <rect class="bg" x="0.5" y="0.5" width="819" height="359" rx="10"/>
+
+  <text class="title" x="28" y="34">Resource Usage Comparison</text>
+  <text class="sub" x="28" y="54">Lower is better. Idle measurements taken on Windows 11 26H2 (2880x1800 at 125% DPI).</text>
+
+  <!-- Card 1: Working Set RAM -->
+  <rect class="card" x="24" y="74" width="376" height="122" rx="8"/>
+  <text class="sec" x="40" y="96">WORKING SET RAM (IDLE)</text>
+
+  <text class="lbl-hi" x="40" y="122">Light Pie</text>
+  <rect class="track" x="150" y="111" width="176" height="14" rx="4"/>
+  <rect class="bar-lp" x="150" y="111" width="6" height="14" rx="3"/>
+  <text class="val-hi" x="334" y="122">2.6 MB</text>
+
+  <text class="lbl" x="40" y="150">GPUI prototype</text>
+  <rect class="track" x="150" y="139" width="176" height="14" rx="4"/>
+  <rect class="bar-mid" x="150" y="139" width="100" height="14" rx="4"/>
+  <text class="val" x="334" y="150">74.1 MB</text>
+
+  <text class="lbl" x="40" y="178">YASB (Python/Qt)</text>
+  <rect class="track" x="150" y="167" width="176" height="14" rx="4"/>
+  <rect class="bar-hi" x="150" y="167" width="176" height="14" rx="4"/>
+  <text class="val" x="334" y="178">~130 MB</text>
+
+  <!-- Card 2: Private Commit -->
+  <rect class="card" x="420" y="74" width="376" height="122" rx="8"/>
+  <text class="sec" x="436" y="96">PRIVATE MEMORY COMMIT</text>
+
+  <text class="lbl-hi" x="436" y="122">Light Pie</text>
+  <rect class="track" x="546" y="111" width="176" height="14" rx="4"/>
+  <rect class="bar-lp" x="546" y="111" width="8" height="14" rx="3"/>
+  <text class="val-hi" x="730" y="122">4.4 MB</text>
+
+  <text class="lbl" x="436" y="150">GPUI prototype</text>
+  <rect class="track" x="546" y="139" width="176" height="14" rx="4"/>
+  <rect class="bar-mid" x="546" y="139" width="73" height="14" rx="4"/>
+  <text class="val" x="730" y="150">52.1 MB</text>
+
+  <text class="lbl" x="436" y="178">YASB (Python/Qt)</text>
+  <rect class="track" x="546" y="167" width="176" height="14" rx="4"/>
+  <rect class="bar-hi" x="546" y="167" width="176" height="14" rx="4"/>
+  <text class="val" x="730" y="178">~125 MB</text>
+
+  <!-- Card 3: Binary Size -->
+  <rect class="card" x="24" y="212" width="772" height="114" rx="8"/>
+  <text class="sec" x="40" y="234">BINARY / INSTALL FOOTPRINT</text>
+
+  <text class="lbl-hi" x="40" y="260">Light Pie (single exe)</text>
+  <rect class="track" x="200" y="249" width="510" height="14" rx="4"/>
+  <rect class="bar-lp" x="200" y="249" width="6" height="14" rx="3"/>
+  <text class="val-hi" x="720" y="260">0.59 MB</text>
+
+  <text class="lbl" x="40" y="285">GPUI prototype (single exe)</text>
+  <rect class="track" x="200" y="274" width="510" height="14" rx="4"/>
+  <rect class="bar-mid" x="200" y="274" width="204" height="14" rx="4"/>
+  <text class="val" x="720" y="285">36.0 MB</text>
+
+  <text class="lbl" x="40" y="310">YASB (bundled runtime)</text>
+  <rect class="track" x="200" y="299" width="510" height="14" rx="4"/>
+  <rect class="bar-hi" x="200" y="299" width="510" height="14" rx="4"/>
+  <text class="val" x="720" y="310">~90 MB</text>
+
+  <text class="foot" x="28" y="346">Light Pie idle CPU measured at 0.00% over 3s with no DirectX, Direct2D, or GPU swapchain loaded.</text>
+</svg>
