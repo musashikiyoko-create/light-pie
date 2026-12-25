@@ -1,0 +1,263 @@
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::PCWSTR;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "LightPie";
+pub const ADMIN_TASK_NAME: &str = "LightPieElevated";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemStatus {
+    pub is_elevated: bool,
+    pub start_at_boot: bool,
+    pub admin_at_boot: bool,
+}
+
+impl SystemStatus {
+    pub fn query() -> Self {
+        let is_elevated = is_process_elevated();
+        let admin_at_boot = has_elevated_boot_task();
+        let std_boot = has_standard_boot_entry();
+        Self {
+            is_elevated,
+            start_at_boot: admin_at_boot || std_boot,
+            admin_at_boot,
+        }
+    }
+}
+
+pub fn is_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut TOKEN_ELEVATION as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+pub fn has_standard_boot_entry() -> bool {
+    read_reg_string(RUN_KEY, RUN_VALUE)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+pub fn has_elevated_boot_task() -> bool {
+    Command::new("schtasks.exe")
+        .args(["/Query", "/TN", ADMIN_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+pub fn set_standard_boot(enabled: bool) {
+    if enabled {
+        if let Ok(exe) = std::env::current_exe() {
+            let quoted = format!("\"{}\"", exe.display());
+            write_reg_string(RUN_KEY, RUN_VALUE, &quoted);
+        }
+    } else {
+        delete_reg_value(RUN_KEY, RUN_VALUE);
+    }
+}
+
+pub fn install_elevated_boot_task() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe_str = exe.display().to_string();
+    let dir_str = exe
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
+    let user_domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let user_name = std::env::var("USERNAME").unwrap_or_default();
+    let user_id = if !user_domain.is_empty() && !user_name.is_empty() {
+        format!("{user_domain}\\{user_name}")
+    } else {
+        user_name
+    };
+
+    let ps_cmd = format!(
+        "$a = New-ScheduledTaskAction -Execute '{}' -WorkingDirectory '{}'; \
+         $t = New-ScheduledTaskTrigger -AtLogOn -User '{}'; \
+         $p = New-ScheduledTaskPrincipal -UserId '{}' -LogonType Interactive -RunLevel Highest; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; \
+         Register-ScheduledTask -TaskName '{}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null",
+        exe_str.replace('\'', "''"),
+        dir_str.replace('\'', "''"),
+        user_id.replace('\'', "''"),
+        user_id.replace('\'', "''"),
+        ADMIN_TASK_NAME,
+    );
+
+    let ok = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if ok {
+        delete_reg_value(RUN_KEY, RUN_VALUE);
+    }
+    ok
+}
+
+pub fn remove_elevated_boot_task() -> bool {
+    Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", ADMIN_TASK_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn request_uac_relaunch(arg: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let verb = to_wide("runas");
+    let file = to_wide(&exe.display().to_string());
+    let params = to_wide(arg);
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR(params.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    (h.0 as isize) > 32
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn read_reg_string(subkey: &str, value: &str) -> Option<String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sk = to_wide(subkey);
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let vn = to_wide(value);
+        let mut ty = REG_SZ;
+        let mut size = 0u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(vn.as_ptr()),
+            None,
+            Some(&mut ty),
+            None,
+            Some(&mut size),
+        )
+        .is_ok();
+        if !ok || size < 2 || size > 4096 {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(vn.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok && ty == REG_SZ {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Some(String::from_utf16_lossy(&buf[..end]))
+        } else {
+            None
+        }
+    }
+}
+
+fn write_reg_string(subkey: &str, value: &str, data: &str) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sk = to_wide(subkey);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let vn = to_wide(value);
+        let wd = to_wide(data);
+        let bytes = std::slice::from_raw_parts(wd.as_ptr() as *const u8, wd.len() * 2);
+        let _ = RegSetValueExW(hkey, PCWSTR(vn.as_ptr()), Some(0), REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+fn delete_reg_value(subkey: &str, value: &str) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sk = to_wide(subkey);
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let vn = to_wide(value);
+        let _ = RegDeleteValueW(hkey, PCWSTR(vn.as_ptr()));
+        let _ = RegCloseKey(hkey);
+    }
+}
