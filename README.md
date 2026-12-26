@@ -18,7 +18,9 @@ Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and
 
 ![Light Pie Files](assets/files.png)
 
-![Light Pie System Monitor](assets/monitor.png)
+![Light Pie System Monitor — Processor](assets/monitor.png)
+
+![Light Pie System Monitor — GPU](assets/monitor_gpu.png)
 
 ![Light Pie desktop monitor strip](assets/widget.png)
 
