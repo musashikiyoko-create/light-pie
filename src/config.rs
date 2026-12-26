@@ -157,6 +157,11 @@ impl Default for DockConfig {
             icon_size: 40,
             pins: vec![
                 DockPin {
+                    name: "Light Pie".into(),
+                    path: "lightpie://app".into(),
+                    args: String::new(),
+                },
+                DockPin {
                     name: "Files".into(),
                     path: "lightpie://files".into(),
                     args: String::new(),

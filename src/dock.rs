@@ -968,11 +968,33 @@ impl DockWinState {
         let running = enumerate_running_apps();
         let mut used = vec![false; running.len()];
 
-        let mut next: Vec<DockItem> = Vec::with_capacity(self.cfg.pins.len() + running.len());
+        let mut next: Vec<DockItem> = Vec::with_capacity(self.cfg.pins.len() + running.len() + 1);
+
+        // Automatically pin Light Pie itself onto the dock so its logo is always visible
+        // (left-click: Settings, middle-click: System Monitor, right-click: Quit & restore taskbar).
+        if !self.cfg.pins.iter().any(|p| p.path == "lightpie://app") {
+            let key = "pin:lightpie://app".to_string();
+            let prev = self.items.iter().find(|it| it.key == key);
+            next.push(DockItem {
+                key,
+                name: "Light Pie".into(),
+                path: "lightpie://app".into(),
+                args: String::new(),
+                pinned: true,
+                running_hwnd: Some(self.bar_hwnd),
+                is_foreground: false,
+                scale: prev.map(|p| p.scale).unwrap_or(1.0),
+                bounce_t: prev.map(|p| p.bounce_t).unwrap_or(0.0),
+            });
+        }
 
         for pin in &self.cfg.pins {
             let key = pin_key(pin);
-            let mut matched_hwnd = None;
+            let mut matched_hwnd = if pin.path == "lightpie://app" {
+                Some(self.bar_hwnd)
+            } else {
+                None
+            };
             let mut matched_fg = false;
             for (i, app) in running.iter().enumerate() {
                 if !used[i] && pin_matches_running(pin, app) {
@@ -1296,7 +1318,16 @@ impl DockWinState {
             let name = self.items[idx].name.clone();
             let hwnd = self.items[idx].running_hwnd;
 
-            let icon_lookup_path = if path == "lightpie://files" {
+            let self_exe_owned = if path == "lightpie://app" {
+                std::env::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let icon_lookup_path = if path == "lightpie://app" {
+                self_exe_owned.as_str()
+            } else if path == "lightpie://files" {
                 "explorer.exe"
             } else {
                 path.as_str()
@@ -1484,6 +1515,19 @@ impl DockWinState {
         let running = item.running_hwnd;
         let is_fg = item.is_foreground;
 
+        if path == "lightpie://app" {
+            item.bounce_t = 0.75;
+            self.start_anim();
+            let msg = if force_new {
+                self.open_monitor_msg
+            } else {
+                self.open_settings_msg
+            };
+            unsafe {
+                let _ = PostMessageW(Some(self.bar_hwnd), msg, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
         if path == "lightpie://files" {
             item.bounce_t = 0.75;
             self.start_anim();
@@ -1656,7 +1700,11 @@ unsafe extern "system" fn dock_wndproc(
             let lx = px as f32 / scale;
             let ly = py as f32 / scale;
             if let Some(idx) = state.hit_test_item(lx, ly) {
-                if state.items.get(idx).and_then(|i| i.running_hwnd).is_some() {
+                if state.items.get(idx).map(|i| i.path.as_str()) == Some("lightpie://app") {
+                    unsafe {
+                        let _ = PostMessageW(Some(state.bar_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                } else if state.items.get(idx).and_then(|i| i.running_hwnd).is_some() {
                     state.close_item_window(idx);
                 } else {
                     unsafe {

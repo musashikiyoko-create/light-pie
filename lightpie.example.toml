@@ -13,6 +13,10 @@ hide_windows_taskbar = true
 icon_size = 40
 
 [[dock.pins]]
+name = "Light Pie"
+path = "lightpie://app"
+
+[[dock.pins]]
 name = "Files"
 path = "lightpie://files"
 

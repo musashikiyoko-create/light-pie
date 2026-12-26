@@ -122,7 +122,7 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 
 - **Left island (Windows icon / Search)**: Left-click opens the custom Start & Search launcher; right-click opens Windows Start.
 - **Launcher**: Start typing anywhere to search installed apps, recent files, or evaluate math (`Up`/`Down` + `Enter`, `Esc` to close).
-- **Center dock**: Left-click launches or focuses/minimizes a running app; middle-click opens a new instance; right-click closes a running app (or opens Settings on empty space).
+- **Center dock**: Light Pie automatically pins its own icon to the dock (left-click opens Settings, middle-click opens System Monitor, right-click quits Light Pie cleanly and restores the Windows taskbar). For other apps, left-click launches or focuses/minimizes, middle-click opens a new instance, and right-click closes a running app (or opens Settings on empty space).
 - **Files (`Win+E`)**: `Ctrl+T` new tab, `Ctrl+W` close tab, `Ctrl+Shift+N` new folder, `Alt+Left`/`Right`/`Up` or `Backspace` to navigate, `Delete` to send to Recycle Bin, middle-click a folder to open in a new tab, right-click an item to reveal in Windows Explorer, or start typing in any folder to filter live.
 - **Desktop monitor strip**: Drag to move (position is saved); click to open System Monitor; right-click for Settings.
 - **System Monitor (`Ctrl+Shift+Esc`)**: Type to filter by name or PID, click column headers (`Name`, `CPU`, `Memory`) to sort, click a row and press `Delete` or click **End task** (or right-click a row) to terminate.
