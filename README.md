@@ -1,6 +1,6 @@
 # Light Pie
 
-A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, tabbed frosted file manager, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 769 KB executable.
+A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, tabbed frosted file manager, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 780 KB executable.
 
 Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and GDI with no DirectX, Direct2D, DirectWrite, GPUI, or WebView2 dependencies.
 
@@ -10,7 +10,7 @@ Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and
 
 ## Included components
 
-- **Top status bar**: AppBar-docked acrylic bar with Start button, active window title, clock, SMTC media controls (with YouTube next/previous fallback), dynamic Bluetooth Classic/BLE device icons with one-tap mute or disconnect, Wi-Fi, volume mute/scroll, notifications, and power strip.
+- **Top status bar**: AppBar-docked acrylic bar with Start button, active window title, clock, SMTC media controls (with YouTube next/previous fallback), dynamic Bluetooth Classic/BLE device icons with one-tap mute or disconnect, Wi-Fi, volume mute/scroll, battery level/charging indicator (auto-hides on desktops), notifications, and power strip.
 - **Floating dock & launcher**: Bottom-left Windows Start + Search pill island opening a custom frosted launcher (pinned apps, all Start Menu apps, recent files, live app/file search, inline math) paired with a centered full-pill dock featuring parabolic cursor magnification, launch bounce, and active window indicators.
 - **Files (`Win+E`)**: Built-in tabbed frosted-glass file manager with Quick Access, drive capacity bars, clickable breadcrumbs, sortable columns, live type-to-filter, Recycle Bin delete, and one-click Terminal launch. Destroys its window surface on close so it uses zero RAM when closed, with unified Light Pie Settings (no competing dock toggles).
 - **Desktop monitor strip**: Draggable compact 3-gauge vertical bar strip (`CPU | Memory | GPU`) that hides automatically during fullscreen games and videos.
@@ -89,7 +89,7 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 | --- | --- | --- | --- | --- |
 | Working set (idle) | 5.5 MB | 85.5 MB | 80.1 MB | ~245 MB |
 | Private memory (idle) | 28.6 MB* | 276 MB | 559 MB | ~835+ MB |
-| Executable / bundle | 769 KB | 60.8 MB | 94.1 MB | ~245 MB |
+| Executable / bundle | 780 KB | 60.8 MB | 94.1 MB | ~245 MB |
 | Idle CPU (3-4s window) | 0.00% | ~0.5-1% | ~1-3% | ~2-4% |
 
 \*Includes ~23.5 MB mapped by NVIDIA `nvml.dll` when GPU sensors are present. Without NVML (or bar-only), Light Pie sits around ~4.4-6 MB private memory. Measured on Windows 11 26H2 (2880x1800 at 125% DPI).
@@ -108,6 +108,7 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 | Bluetooth controllers / peripherals | Disconnect (keeps paired) | Bluetooth Settings | Disconnect | |
 | Wi-Fi | Quick Settings | Show/hide network name | Network Settings | |
 | Volume | Mute or unmute | Quick Settings | Volume Mixer | Volume +/- 4% |
+| Battery (laptops) | Power & Battery Settings | | | |
 | Notifications | Notification Center | Notification Center | | |
 | Power | Settings / Monitor / Lock / Sleep / Reload / Quit | Open Settings | | |
 
@@ -121,8 +122,12 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 - **System Monitor (`Ctrl+Shift+Esc`)**: Type to filter by name or PID, click column headers (`Name`, `CPU`, `Memory`) to sort, click a row and press `Delete` or click **End task** (or right-click a row) to terminate.
 - **Fullscreen apps**: The bar, dock, left island, and desktop monitor strip hide automatically on `ABN_FULLSCREENAPP`, pause hardware polling while fullscreen, and restore when fullscreen exits.
 
-## CLI flags
+## CLI flags & quick toggle (`pieon` / `pieoff`)
 
+On first run, Light Pie registers `pieon` and `pieoff` shortcuts in your Start Menu and User `PATH`, so you can type `pieoff` or `pieon` in Windows Start Search, `Win+R`, PowerShell/CMD, or the Light Pie Launcher to toggle Light Pie off (restoring the stock Windows taskbar) or back on.
+
+- `lightpie.exe --on`: Start Light Pie (no-op if already running).
+- `lightpie.exe --off`: Cleanly close the running Light Pie instance and restore the Windows taskbar.
 - `lightpie.exe --files [path]`: Open or focus the built-in file manager (optionally at a folder path; used by the `Win+E` handler).
 - `lightpie.exe --settings`: Open or focus Settings in the running instance.
 - `lightpie.exe --monitor`: Open or focus System Monitor (used by the Task Manager IFEO hook).

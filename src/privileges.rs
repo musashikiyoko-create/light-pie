@@ -318,3 +318,71 @@ fn delete_reg_tree(root: HKEY, subkey: &str) {
         let _ = RegDeleteTreeW(root, PCWSTR(sk.as_ptr()));
     }
 }
+
+/// Ensures `pieon` and `pieoff` shortcuts exist in:
+/// 1. The Light Pie folder (`pieon.cmd` / `pieoff.cmd`) + User `PATH` (works in Win+R, PowerShell, CMD).
+/// 2. Start Menu (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Light Pie\pieon.lnk` and `pieoff.lnk`,
+///    works in Windows Start Search and Light Pie Launcher with zero console window).
+pub fn ensure_toggle_shortcuts() {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let exe = exe_path.display().to_string();
+    let Some(dir) = exe_path.parent() else {
+        return;
+    };
+    let dir_str = dir.display().to_string();
+
+    // 1. Write pieon.cmd & pieoff.cmd next to lightpie.exe
+    let pieon_cmd = dir.join("pieon.cmd");
+    let pieoff_cmd = dir.join("pieoff.cmd");
+    let want_on = format!("@echo off\r\nstart \"\" \"{exe}\" --on\r\n");
+    let want_off = format!("@echo off\r\nstart \"\" \"{exe}\" --off\r\n");
+    if std::fs::read_to_string(&pieon_cmd).ok().as_deref() != Some(want_on.as_str()) {
+        let _ = std::fs::write(&pieon_cmd, &want_on);
+    }
+    if std::fs::read_to_string(&pieoff_cmd).ok().as_deref() != Some(want_off.as_str()) {
+        let _ = std::fs::write(&pieoff_cmd, &want_off);
+    }
+
+    // 2. Add Light Pie folder to HKCU\Environment\Path if not already present
+    let cur_path = read_reg_string(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default();
+    let already_in_path = cur_path
+        .split(';')
+        .any(|p| p.trim().trim_end_matches('\\').eq_ignore_ascii_case(dir_str.trim_end_matches('\\')));
+    if !already_in_path {
+        let new_path = if cur_path.trim().is_empty() {
+            dir_str.clone()
+        } else if cur_path.trim_end().ends_with(';') {
+            format!("{cur_path}{dir_str}")
+        } else {
+            format!("{cur_path};{dir_str}")
+        };
+        let _ = write_reg_string(HKEY_CURRENT_USER, "Environment", "Path", &new_path);
+    }
+
+    // 3. Create Start Menu shortcuts pieon.lnk and pieoff.lnk if missing
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let sm_dir = std::path::PathBuf::from(appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Light Pie");
+        let on_lnk = sm_dir.join("pieon.lnk");
+        let off_lnk = sm_dir.join("pieoff.lnk");
+        if !on_lnk.exists() || !off_lnk.exists() {
+            let _ = std::fs::create_dir_all(&sm_dir);
+            let esc = |s: &str| s.replace('\'', "''");
+            let ps = format!(
+                "$ws = New-Object -ComObject WScript.Shell; \
+                 $s1 = $ws.CreateShortcut('{}'); $s1.TargetPath = '{}'; $s1.Arguments = '--on'; $s1.Description = 'Turn on Light Pie'; $s1.Save(); \
+                 $s2 = $ws.CreateShortcut('{}'); $s2.TargetPath = '{}'; $s2.Arguments = '--off'; $s2.Description = 'Turn off Light Pie'; $s2.Save();",
+                esc(&on_lnk.display().to_string()),
+                esc(&exe),
+                esc(&off_lnk.display().to_string()),
+                esc(&exe),
+            );
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    }
+}

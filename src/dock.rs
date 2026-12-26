@@ -1,6 +1,7 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DeleteObject, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HFONT, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -10,18 +11,21 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
+use windows::Win32::UI::Shell::{
+    ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWLP_USERDATA, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowTextW,
     GetWindowThreadProcessId, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsIconic,
-    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+    IsWindow, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, PostMessageW,
     RegisterClassExW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP,
-    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WM_CLOSE, WM_DESTROY,
+    WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, Result as WinResult, w};
 
@@ -265,6 +269,9 @@ impl DockController {
     }
 
     pub fn refresh_running(&self) {
+        if self.taskbar_hidden {
+            ensure_windows_taskbar_hidden();
+        }
         let Some(h) = self.hwnd else { return };
         let ptr = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as *mut DockWinState;
         if ptr.is_null() {
@@ -390,18 +397,97 @@ pub fn register_dock_classes() {
     }
 }
 
-pub fn set_windows_taskbar_hidden(hide: bool) {
-    let cmd = if hide { SW_HIDE } else { SW_SHOW };
+static ORIG_TASKBAR_STATE: AtomicIsize = AtomicIsize::new(-1);
+static LAST_HIDDEN_TRAY: AtomicIsize = AtomicIsize::new(0);
+
+fn set_tray_cloaked_alpha(hwnd: HWND, hide: bool) {
+    unsafe {
+        if hide {
+            // Keep WS_VISIBLE set so Windows 11 Precision Touchpad 3/4-finger gestures,
+            // Task View, and Virtual Desktops keep working cleanly.
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let want = ex | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+            if want != ex {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
+            }
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+        } else {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex & WS_EX_LAYERED.0) != 0 {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+            let want = ex & !(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
+            if want != ex {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
+            }
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+}
+
+fn apply_secondary_trays(hide: bool) {
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut cls = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd, &mut cls) };
+        if n > 0 {
+            let name = String::from_utf16_lossy(&cls[..n as usize]);
+            if name == "Shell_SecondaryTrayWnd" {
+                set_tray_cloaked_alpha(hwnd, lparam.0 != 0);
+            }
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(if hide { 1 } else { 0 }));
+    }
+}
+
+fn ensure_windows_taskbar_hidden() {
     unsafe {
         if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
             && !tray.0.is_null()
         {
-            let _ = ShowWindow(tray, cmd);
+            let cur = tray.0 as isize;
+            if LAST_HIDDEN_TRAY.load(Ordering::Relaxed) != cur {
+                set_windows_taskbar_hidden(true);
+            }
         }
-        if let Ok(sec) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null())
-            && !sec.0.is_null()
+    }
+}
+
+pub fn set_windows_taskbar_hidden(hide: bool) {
+    unsafe {
+        if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
+            && !tray.0.is_null()
         {
-            let _ = ShowWindow(sec, cmd);
+            let mut abd = APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: tray,
+                ..Default::default()
+            };
+            if hide {
+                if ORIG_TASKBAR_STATE.load(Ordering::Relaxed) < 0 {
+                    let prev = SHAppBarMessage(ABM_GETSTATE, &mut abd) as isize;
+                    ORIG_TASKBAR_STATE.store(prev, Ordering::Relaxed);
+                }
+                abd.lParam = LPARAM(ABS_AUTOHIDE as isize);
+                let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                set_tray_cloaked_alpha(tray, true);
+                apply_secondary_trays(true);
+                LAST_HIDDEN_TRAY.store(tray.0 as isize, Ordering::Relaxed);
+            } else {
+                set_tray_cloaked_alpha(tray, false);
+                apply_secondary_trays(false);
+                let restore_state = ORIG_TASKBAR_STATE.swap(-1, Ordering::Relaxed);
+                abd.lParam = LPARAM(if restore_state >= 0 { restore_state } else { 0 });
+                let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                LAST_HIDDEN_TRAY.store(0, Ordering::Relaxed);
+            }
+        } else if !hide {
+            LAST_HIDDEN_TRAY.store(0, Ordering::Relaxed);
         }
     }
 }

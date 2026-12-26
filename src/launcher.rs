@@ -18,6 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    WM_CLOSE,
     BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWLP_USERDATA, GetWindowLongPtrW, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
     LoadCursorW, PostMessageW, RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
@@ -1168,6 +1169,18 @@ impl LauncherState {
                 let _ = PostMessageW(
                     Some(self.bar_hwnd),
                     self.open_monitor_msg,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
+        if entry.path == "lightpie://off" {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.bar_hwnd),
+                    WM_CLOSE,
                     WPARAM(0),
                     LPARAM(0),
                 );

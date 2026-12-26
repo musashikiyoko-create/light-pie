@@ -52,6 +52,7 @@ bluetooth = true
 bluetooth_max_icons = 4
 wifi = true
 volume = true
+battery = true
 power_menu = true
 active_window_max_len = 44
 media_max_len = 28

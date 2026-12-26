@@ -122,24 +122,41 @@ pub fn switch_desktop_by_delta(delta: isize) {
     let dir_vk = if delta > 0 { VK_RIGHT } else { VK_LEFT };
     std::thread::spawn(move || {
         wait_mouse_buttons_up();
-        for _ in 0..steps {
-            send_win_ctrl_arrow(dir_vk);
-            std::thread::sleep(std::time::Duration::from_millis(55));
-        }
+        send_win_ctrl_arrows(dir_vk, steps);
     });
 }
 
-fn send_win_ctrl_arrow(arrow: VIRTUAL_KEY) {
-    let inputs = [
+fn send_win_ctrl_arrows(arrow: VIRTUAL_KEY, steps: usize) {
+    let mods_down = [
         make_key_input(VK_LWIN, false, true),
         make_key_input(VK_LCONTROL, false, false),
-        make_key_input(arrow, false, true),
-        make_key_input(arrow, true, true),
+    ];
+    let arrow_down = [make_key_input(arrow, false, true)];
+    let arrow_up = [make_key_input(arrow, true, true)];
+    let mods_up = [
         make_key_input(VK_LCONTROL, true, false),
         make_key_input(VK_LWIN, true, true),
     ];
+    let sz = std::mem::size_of::<INPUT>() as i32;
     unsafe {
-        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        SendInput(&mods_down, sz);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(16));
+    for i in 0..steps {
+        unsafe {
+            SendInput(&arrow_down, sz);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(18));
+        unsafe {
+            SendInput(&arrow_up, sz);
+        }
+        if i + 1 < steps {
+            std::thread::sleep(std::time::Duration::from_millis(85));
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(14));
+    unsafe {
+        SendInput(&mods_up, sz);
     }
 }
 

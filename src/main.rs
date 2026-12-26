@@ -88,6 +88,8 @@ const WM_LP_OPEN_LAUNCHER: u32 = WM_APP + 14;
 const WM_LP_LAUNCHER_CLOSED: u32 = WM_APP + 15;
 const WM_LP_OPEN_FILES: u32 = WM_APP + 16;
 const WM_LP_FILES_CLOSED: u32 = WM_APP + 17;
+const WM_LP_QUIT: u32 = WM_APP + 18;
+const WM_POWERBROADCAST: u32 = 0x0218;
 
 const COPYDATA_OPEN_FILES: usize = 0x4C50_0001;
 
@@ -410,6 +412,13 @@ impl AppState {
                 self.cfg.widgets.volume = !self.cfg.widgets.volume;
                 cfg_changed = true;
             }
+            SettingAction::ToggleWidgetBattery => {
+                self.cfg.widgets.battery = !self.cfg.widgets.battery;
+                if self.cfg.widgets.battery {
+                    self.model.battery = widgets::battery::query_battery();
+                }
+                cfg_changed = true;
+            }
             SettingAction::ToggleWidgetPower => {
                 self.cfg.widgets.power_menu = !self.cfg.widgets.power_menu;
                 cfg_changed = true;
@@ -618,6 +627,7 @@ impl AppState {
                     self.redraw();
                 }
             }
+            HitId::Battery => widgets::actions::open_battery_settings(),
             HitId::Notifications => widgets::actions::open_notifications(),
             HitId::PowerToggle => {
                 self.model.power_open = !self.model.power_open;
@@ -941,9 +951,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 {
                 TIMER_CLOCK => {
                     let next = widgets::query_clock(state.cfg.clock.use_24h);
-                    let changed = next.short != state.model.clock.short
+                    let mut changed = next.short != state.model.clock.short
                         || next.full != state.model.clock.full;
                     state.model.clock = next;
+                    if state.cfg.widgets.battery {
+                        let bat = widgets::battery::query_battery();
+                        if bat != state.model.battery {
+                            state.model.battery = bat;
+                            changed = true;
+                        }
+                    }
                     state.schedule_clock_timer();
                     if changed {
                         state.redraw();
@@ -1128,6 +1145,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
 
+        WM_LP_QUIT => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_POWERBROADCAST => {
+            if state.cfg.widgets.battery {
+                let bat = widgets::battery::query_battery();
+                if bat != state.model.battery {
+                    state.model.battery = bat;
+                    state.redraw();
+                }
+            }
+            LRESULT(1)
+        }
+
         WM_COPYDATA => {
             if lparam.0 != 0 {
                 let cds = unsafe { &*(lparam.0 as *const CopyDataStruct) };
@@ -1294,6 +1329,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag_settings = args.iter().any(|a| a == "--settings");
     let flag_monitor = args.iter().any(|a| a == "--monitor");
+    let flag_off = args.iter().any(|a| a == "--off");
     let files_arg_idx = args.iter().position(|a| a == "--files");
     let flag_files = files_arg_idx.is_some();
     let files_initial_path: Option<PathBuf> = files_arg_idx
@@ -1333,6 +1369,18 @@ fn main() {
             let _ = privileges::set_taskmgr_replaced(false);
         }
         close_previous_instance_and_wait();
+    }
+
+    if flag_off {
+        unsafe {
+            if let Ok(existing) = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
+                && !existing.0.is_null()
+            {
+                let _ = PostMessageW(Some(existing), WM_LP_QUIT, WPARAM(0), LPARAM(0));
+            }
+            CoUninitialize();
+        }
+        return;
     }
 
     unsafe {
@@ -1447,6 +1495,7 @@ fn main() {
             WM_LP_OPEN_SETTINGS,
             WM_LP_OPEN_MONITOR,
             WM_LP_OPEN_LAUNCHER,
+            WM_LP_QUIT,
         ] {
             let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
         }
@@ -1508,6 +1557,10 @@ fn main() {
 
     let mut model = BarModel::default();
     model.clock = widgets::query_clock(cfg.clock.use_24h);
+    if cfg.widgets.battery {
+        model.battery = widgets::battery::query_battery();
+    }
+    std::thread::spawn(privileges::ensure_toggle_shortcuts);
     if cfg.widgets.virtual_desktops {
         model.desktops = widgets::desktops::query_desktops();
     }

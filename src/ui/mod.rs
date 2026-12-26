@@ -7,6 +7,7 @@ use crate::canvas::{Canvas, make_font, resolve_gdi_ui_face};
 use crate::config::{Config, ResolvedTheme, Rgba};
 use crate::widgets::ClockState;
 use crate::widgets::active_window::{ActiveWindowInfo, truncate_chars};
+use crate::widgets::battery::BatteryState;
 use crate::widgets::bluetooth::BluetoothState;
 use crate::widgets::desktops::DesktopsState;
 use crate::widgets::media::MediaState;
@@ -26,6 +27,7 @@ pub enum HitId {
     BluetoothOverflow,
     Wifi,
     Volume,
+    Battery,
     Notifications,
     PowerToggle,
     PowerMonitor,
@@ -62,6 +64,7 @@ pub struct BarModel {
     pub network: NetworkKind,
     pub show_wifi_label: bool,
     pub volume: VolumeState,
+    pub battery: BatteryState,
     pub power_open: bool,
     pub hovered: Option<HitId>,
     pub pressed: Option<HitId>,
@@ -544,6 +547,85 @@ impl Renderer {
                 );
                 self.hitboxes.push(HitBox {
                     id: HitId::Notifications,
+                    left: x0,
+                    top: pill_top,
+                    right: rx,
+                    bottom: pill_bot,
+                });
+                rx = x0 - 4.0;
+            }
+        }
+
+        // Battery (top-right, auto-hides on desktops without a battery)
+        if cfg.widgets.battery && model.battery.present {
+            let bat_txt = format!("{}%", model.battery.percent);
+            let tw = self
+                .canvas
+                .measure_text(&bat_txt, self.fonts.ui_medium, scale);
+            let w = 8.0 + 16.0 + 5.0 + tw + 9.0;
+            let x0 = rx - w;
+            if x0 >= right_limit {
+                self.draw_pill_bg(
+                    x0,
+                    pill_top,
+                    rx,
+                    pill_bot,
+                    6.0,
+                    HitId::Battery,
+                    false,
+                    theme,
+                    model,
+                    scale,
+                );
+                let low = !model.battery.charging && model.battery.percent <= 20;
+                if low
+                    && model.hovered != Some(HitId::Battery)
+                    && model.pressed != Some(HitId::Battery)
+                {
+                    self.canvas.fill_rounded_rect(
+                        x0,
+                        pill_top,
+                        rx,
+                        pill_bot,
+                        6.0,
+                        Rgba::from_u32(0xFF6B6B22),
+                        scale,
+                    );
+                }
+                let icon_col = if low {
+                    theme.danger
+                } else if model.battery.charging {
+                    Rgba::from_u32(0x6CCB5FFF)
+                } else {
+                    theme.text
+                };
+                let txt_col = if low { theme.danger } else { theme.text };
+                self.canvas.draw_text(
+                    model.battery.icon(),
+                    self.fonts.icon,
+                    x0 + 7.0,
+                    pill_top,
+                    16.0,
+                    pill_h,
+                    icon_col,
+                    true,
+                    false,
+                    scale,
+                );
+                self.canvas.draw_text(
+                    &bat_txt,
+                    self.fonts.ui_medium,
+                    x0 + 27.0,
+                    pill_top,
+                    tw + 4.0,
+                    pill_h,
+                    txt_col,
+                    false,
+                    false,
+                    scale,
+                );
+                self.hitboxes.push(HitBox {
+                    id: HitId::Battery,
                     left: x0,
                     top: pill_top,
                     right: rx,

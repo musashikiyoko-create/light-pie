@@ -70,6 +70,7 @@ pub enum SettingAction {
     ToggleWidgetVolume = 20,
     ToggleWidgetPower = 21,
     ToggleWidgetWorkspaces = 22,
+    ToggleWidgetBattery = 39,
     OpenConfigFile = 23,
     ReloadConfig = 24,
     QuitApp = 25,
@@ -113,6 +114,7 @@ impl SettingAction {
             20 => Self::ToggleWidgetVolume,
             21 => Self::ToggleWidgetPower,
             22 => Self::ToggleWidgetWorkspaces,
+            39 => Self::ToggleWidgetBattery,
             23 => Self::OpenConfigFile,
             24 => Self::ReloadConfig,
             25 => Self::QuitApp,
@@ -1054,7 +1056,7 @@ impl SettingsWinState {
                     scale,
                 );
 
-                let rows: [(&str, bool, SettingAction); 8] = [
+                let rows: [(&str, bool, SettingAction); 9] = [
                     ("Start button", self.cfg.widgets.home, SettingAction::ToggleWidgetHome),
                     ("Active window", self.cfg.widgets.active_window, SettingAction::ToggleWidgetActiveWindow),
                     ("Clock", self.cfg.widgets.clock, SettingAction::ToggleWidgetClock),
@@ -1062,6 +1064,7 @@ impl SettingsWinState {
                     ("Bluetooth devices", self.cfg.widgets.bluetooth, SettingAction::ToggleWidgetBluetooth),
                     ("Wi-Fi", self.cfg.widgets.wifi, SettingAction::ToggleWidgetWifi),
                     ("Volume", self.cfg.widgets.volume, SettingAction::ToggleWidgetVolume),
+                    ("Battery", self.cfg.widgets.battery, SettingAction::ToggleWidgetBattery),
                     ("Workspaces", self.cfg.widgets.virtual_desktops, SettingAction::ToggleWidgetWorkspaces),
                 ];
 

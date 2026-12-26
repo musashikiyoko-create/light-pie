@@ -3,7 +3,7 @@ use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
-    VIRTUAL_KEY, VK_A, VK_LBUTTON, VK_LWIN, VK_N, VK_RBUTTON,
+    VIRTUAL_KEY, VK_A, VK_LBUTTON, VK_LWIN, VK_N, VK_RBUTTON, VK_TAB,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -81,12 +81,9 @@ pub fn open_notifications() {
     send_chord_after_mouse_release(&[(VK_LWIN, true), (VK_N, false)]);
 }
 
-/// Opens Task View via its shell CLSID.
+/// Opens native Windows Task View via Win+Tab.
 pub fn open_task_view() {
-    open_shell_target_with_args(
-        "explorer.exe",
-        "shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}",
-    );
+    send_chord_after_mouse_release(&[(VK_LWIN, true), (VK_TAB, false)]);
 }
 
 pub fn open_network_settings() {
@@ -99,6 +96,10 @@ pub fn open_bluetooth_settings() {
 
 pub fn open_sound_mixer() {
     open_shell_target("ms-settings:apps-volume");
+}
+
+pub fn open_battery_settings() {
+    open_shell_target("ms-settings:powersleep");
 }
 
 pub fn lock_workstation() {
@@ -155,15 +156,47 @@ pub fn send_chord_after_mouse_release(keys: &[(VIRTUAL_KEY, bool)]) {
     let owned = keys.to_vec();
     std::thread::spawn(move || {
         wait_mouse_buttons_up();
-        let mut inputs = Vec::with_capacity(owned.len() * 2);
-        for &(vk, ext) in &owned {
-            inputs.push(make_key_input(vk, false, ext));
+        let sz = std::mem::size_of::<INPUT>() as i32;
+        if owned.len() <= 1 {
+            let mut inputs = Vec::with_capacity(owned.len() * 2);
+            for &(vk, ext) in &owned {
+                inputs.push(make_key_input(vk, false, ext));
+            }
+            for &(vk, ext) in owned.iter().rev() {
+                inputs.push(make_key_input(vk, true, ext));
+            }
+            unsafe {
+                SendInput(&inputs, sz);
+            }
+            return;
         }
-        for &(vk, ext) in owned.iter().rev() {
-            inputs.push(make_key_input(vk, true, ext));
-        }
+        let mods = &owned[..owned.len() - 1];
+        let (main_vk, main_ext) = owned[owned.len() - 1];
+        let mods_down: Vec<INPUT> = mods
+            .iter()
+            .map(|&(vk, ext)| make_key_input(vk, false, ext))
+            .collect();
+        let main_down = [make_key_input(main_vk, false, main_ext)];
+        let main_up = [make_key_input(main_vk, true, main_ext)];
+        let mods_up: Vec<INPUT> = mods
+            .iter()
+            .rev()
+            .map(|&(vk, ext)| make_key_input(vk, true, ext))
+            .collect();
         unsafe {
-            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            SendInput(&mods_down, sz);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        unsafe {
+            SendInput(&main_down, sz);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(18));
+        unsafe {
+            SendInput(&main_up, sz);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        unsafe {
+            SendInput(&mods_up, sz);
         }
     });
 }

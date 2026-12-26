@@ -1,6 +1,6 @@
 [package]
 name = "lightpie"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "A lightweight Windows 11 status bar, dock, and system monitor written in Rust"
 license = "MIT"
