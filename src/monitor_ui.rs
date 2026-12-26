@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HCURSOR, HTCAPTION, HTCLIENT,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, LoadIconW, MA_NOACTIVATE, PostMessageW,
     RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -100,12 +100,15 @@ impl HitBox {
 pub fn register_monitor_classes() {
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+    let app_icon = unsafe { LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16)).unwrap_or_default() };
 
     let wc_widget = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(widget_wndproc),
         hInstance: hinst.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
         hCursor: cursor,
         lpszClassName: WIDGET_CLASS,
         ..Default::default()
@@ -115,6 +118,8 @@ pub fn register_monitor_classes() {
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(sysmon_wndproc),
         hInstance: hinst.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
         hCursor: cursor,
         lpszClassName: SYSMON_CLASS,
         ..Default::default()

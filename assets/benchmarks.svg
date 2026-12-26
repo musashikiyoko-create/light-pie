@@ -66,7 +66,7 @@
   <text class="lbl-hi" x="40" y="260">Light Pie (single exe)</text>
   <rect class="track" x="220" y="249" width="490" height="14" rx="4"/>
   <rect class="bar-lp" x="220" y="249" width="6" height="14" rx="3"/>
-  <text class="val-hi" x="720" y="260">0.81 MB</text>
+  <text class="val-hi" x="720" y="260">0.90 MB</text>
 
   <text class="lbl" x="40" y="285">Argus (single exe)</text>
   <rect class="track" x="220" y="274" width="490" height="14" rx="4"/>

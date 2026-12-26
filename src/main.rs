@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GWLP_USERDATA,
     GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HCURSOR, HDEVNOTIFY, HTCLIENT, IDC_ARROW,
-    IDC_HAND, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, MSGFLT_ALLOW,
+    IDC_HAND, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MSG, MSGFLT_ALLOW,
     OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterDeviceNotificationW,
     SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, TranslateMessage,
     UnregisterDeviceNotification, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
@@ -1476,12 +1476,15 @@ fn main() {
     let cursor_arrow = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
     let cursor_hand = unsafe { LoadCursorW(None, IDC_HAND).unwrap_or_default() };
 
+    let app_icon = unsafe { LoadIconW(Some(hinst.into()), windows::core::PCWSTR(1 as *const u16)).unwrap_or_default() };
     let class_name = w!("LightPieStatusBarClass");
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(wndproc),
         hInstance: hinst.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
         hCursor: cursor_arrow,
         lpszClassName: class_name,
         ..Default::default()

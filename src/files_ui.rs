@@ -24,7 +24,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW,
     DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, HCURSOR, HTCAPTION, HTCLIENT,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsZoomed, LoadCursorW, PostMessageW,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsZoomed, LoadCursorW, LoadIconW, PostMessageW,
     RegisterClassExW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP,
@@ -255,11 +255,14 @@ struct FilesState {
 pub fn register_files_class() {
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+    let app_icon = unsafe { LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16)).unwrap_or_default() };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(files_wndproc),
         hInstance: hinst.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
         hCursor: cursor,
         lpszClassName: FILES_CLASS,
         ..Default::default()
