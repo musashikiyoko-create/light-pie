@@ -127,6 +127,7 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 - **Desktop monitor strip**: Drag to move (position is saved); click to open System Monitor; right-click for Settings.
 - **System Monitor (`Ctrl+Shift+Esc`)**: Type to filter by name or PID, click column headers (`Name`, `CPU`, `Memory`) to sort, click a row and press `Delete` or click **End task** (or right-click a row) to terminate.
 - **Fullscreen apps**: The bar, dock, left island, and desktop monitor strip hide automatically on `ABN_FULLSCREENAPP`, pause hardware polling while fullscreen, and restore when fullscreen exits.
+- **Clean quit & automatic reconnect**: Quitting Light Pie (right-click the Light Pie icon on the dock, or **Power -> Quit** / **Settings -> Quit**) restores stock Windows completely — the Windows taskbar (including Start, Search bar, and tray), File Explorer (`Win+E`), Task Manager (`Ctrl+Shift+Esc`), and top work area. Launching Light Pie again automatically reconnects your enabled hooks.
 
 ## CLI flags
 

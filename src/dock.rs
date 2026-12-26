@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{DeleteObject, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HFONT, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{
+    DeleteObject, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HFONT, HGDIOBJ, RDW_ALLCHILDREN, RDW_FRAME,
+    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -21,7 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsIconic,
     IsWindow, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, PostMessageW,
     RegisterClassExW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor,
+    SetForegroundWindow, SetLayeredWindowAttributes,
     SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WM_CLOSE, WM_DESTROY,
     WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
     WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -424,6 +428,21 @@ fn set_tray_cloaked_alpha(hwnd: HWND, hide: bool) {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
             }
             let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+            let _ = RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
+            );
         }
     }
 }
@@ -479,12 +498,12 @@ pub fn set_windows_taskbar_hidden(hide: bool) {
                 apply_secondary_trays(true);
                 LAST_HIDDEN_TRAY.store(tray.0 as isize, Ordering::Relaxed);
             } else {
-                set_tray_cloaked_alpha(tray, false);
-                apply_secondary_trays(false);
                 ORIG_TASKBAR_STATE.store(-1, Ordering::Relaxed);
-                // Always restore visible non-autohide taskbar cleanly so pieoff / quit never leaves a hidden taskbar
+                // First exit native auto-hide so Explorer slides the full taskbar (Start + Search + Tray) back into view
                 abd.lParam = LPARAM(0);
                 let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                set_tray_cloaked_alpha(tray, false);
+                apply_secondary_trays(false);
                 LAST_HIDDEN_TRAY.store(0, Ordering::Relaxed);
             }
         } else if !hide {

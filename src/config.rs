@@ -120,6 +120,7 @@ pub struct WidgetsConfig {
     pub active_window_max_len: usize,
     pub media_max_len: usize,
     pub file_manager_path: String,
+    pub default_file_manager: bool,
 }
 
 impl Default for Config {
@@ -230,6 +231,7 @@ impl Default for WidgetsConfig {
             active_window_max_len: 44,
             media_max_len: 28,
             file_manager_path: "explorer.exe".into(),
+            default_file_manager: false,
         }
     }
 }

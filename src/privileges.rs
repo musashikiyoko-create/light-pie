@@ -354,6 +354,19 @@ struct RawComObject {
     vtbl: *const IPinnedList3Vtbl,
 }
 
+/// Runs the elevated logon scheduled task if configured, returning true on launch.
+pub fn run_elevated_task_if_available() -> bool {
+    if !has_elevated_boot_task() {
+        return false;
+    }
+    Command::new("schtasks.exe")
+        .args(["/Run", "/TN", ADMIN_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Automatically pins `lightpie.exe` to the Windows 11 taskbar via `IPinnedList3`
 /// if it is not already pinned. Safe to call on a background STA thread at startup.
 pub fn ensure_pinned_to_taskbar() {

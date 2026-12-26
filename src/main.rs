@@ -88,6 +88,7 @@ const WM_LP_OPEN_LAUNCHER: u32 = WM_APP + 14;
 const WM_LP_LAUNCHER_CLOSED: u32 = WM_APP + 15;
 const WM_LP_OPEN_FILES: u32 = WM_APP + 16;
 const WM_LP_FILES_CLOSED: u32 = WM_APP + 17;
+const WM_LP_HANDOFF_EXIT: u32 = WM_APP + 19;
 const WM_POWERBROADCAST: u32 = 0x0218;
 
 const COPYDATA_OPEN_FILES: usize = 0x4C50_0001;
@@ -133,6 +134,7 @@ struct AppState {
     hook_min: HWINEVENTHOOK,
     dock_tick: u32,
     dev_notify: HDEVNOTIFY,
+    handoff_exit: bool,
 }
 
 impl AppState {
@@ -272,6 +274,31 @@ impl AppState {
         self.appbar.unregister();
     }
 
+    /// Restores all original Windows defaults when the user quits Light Pie:
+    /// - Windows Taskbar (Start + Search bar + System Tray)
+    /// - Windows File Explorer (`Win+E` and Folder shell handlers)
+    /// - Windows Task Manager (`Ctrl+Shift+Esc` IFEO hook)
+    /// Config preferences remain saved in `lightpie.toml` so Light Pie reconnects them
+    /// automatically the next time it launches.
+    fn restore_windows_defaults_on_quit(&mut self) {
+        if self.handoff_exit {
+            return;
+        }
+        // 1. Restore Windows taskbar (Start + Search box + Tray)
+        dock::set_windows_taskbar_hidden(false);
+
+        // 2. Restore Windows File Explorer (`Win+E` and folder open)
+        if privileges::is_files_default() {
+            let _ = privileges::set_files_default(false);
+        }
+
+        // 3. Restore original Windows Task Manager (`Ctrl+Shift+Esc`)
+        if privileges::is_taskmgr_replaced() && !privileges::set_taskmgr_replaced(false) {
+            // Non-elevated instance cannot clear HKLM directly; invoke minimal elevated helper
+            let _ = privileges::request_uac_relaunch("--restore-taskmgr-only");
+        }
+    }
+
     fn apply_setting_action(&mut self, act: SettingAction) {
         let mut cfg_changed = false;
         let mut sync_dock = false;
@@ -280,6 +307,7 @@ impl AppState {
         match act {
             SettingAction::EnableAdminNow => {
                 if !self.sys.is_elevated && privileges::request_uac_relaunch("--elevate-only") {
+                    self.handoff_exit = true;
                     self.teardown_child_windows();
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);
@@ -294,6 +322,7 @@ impl AppState {
                         if self.sys.is_elevated {
                             let _ = privileges::remove_elevated_boot_task();
                         } else if privileges::request_uac_relaunch("--remove-admin-boot") {
+                            self.handoff_exit = true;
                             self.teardown_child_windows();
                             unsafe {
                                 let _ = DestroyWindow(self.hwnd);
@@ -315,6 +344,7 @@ impl AppState {
                         privileges::set_standard_boot(true);
                         self.sys = SystemStatus::query();
                     } else if privileges::request_uac_relaunch("--disable-admin-boot") {
+                        self.handoff_exit = true;
                         self.teardown_child_windows();
                         unsafe {
                             let _ = DestroyWindow(self.hwnd);
@@ -325,6 +355,7 @@ impl AppState {
                     let _ = privileges::install_elevated_boot_task();
                     self.sys = SystemStatus::query();
                 } else if privileges::request_uac_relaunch("--elevate-setup") {
+                    self.handoff_exit = true;
                     self.teardown_child_windows();
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);
@@ -434,7 +465,10 @@ impl AppState {
             }
             SettingAction::ToggleDefaultFiles => {
                 let target = !self.sys.files_default;
-                let _ = privileges::set_files_default(target);
+                if privileges::set_files_default(target) {
+                    self.cfg.widgets.default_file_manager = target;
+                    cfg_changed = true;
+                }
                 self.sys = SystemStatus::query();
             }
             SettingAction::ToggleDockMagnify => {
@@ -483,6 +517,7 @@ impl AppState {
                         "--unset-taskmgr"
                     };
                     if privileges::request_uac_relaunch(flag) {
+                        self.handoff_exit = true;
                         self.teardown_child_windows();
                         unsafe {
                             let _ = DestroyWindow(self.hwnd);
@@ -1231,6 +1266,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
 
+        WM_LP_HANDOFF_EXIT => unsafe {
+            state.handoff_exit = true;
+            state.teardown_child_windows();
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        },
+
         WM_CLOSE => unsafe {
             state.teardown_child_windows();
             let _ = DestroyWindow(hwnd);
@@ -1257,6 +1299,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = UnhookWinEvent(state.hook_min);
             }
             state.teardown_child_windows();
+            state.restore_windows_defaults_on_quit();
             MAIN_HWND.store(0, Ordering::Relaxed);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
@@ -1306,7 +1349,7 @@ fn close_previous_instance_and_wait() {
         if let Ok(prev) = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
             && !prev.0.is_null()
         {
-            let _ = PostMessageW(Some(prev), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(prev), WM_LP_HANDOFF_EXIT, WPARAM(0), LPARAM(0));
             for _ in 0..25 {
                 std::thread::sleep(std::time::Duration::from_millis(60));
                 if FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie")).is_err() {
@@ -1333,16 +1376,25 @@ fn main() {
     let flag_remove_admin_boot = args.iter().any(|a| a == "--remove-admin-boot");
     let flag_set_taskmgr = args.iter().any(|a| a == "--set-taskmgr");
     let flag_unset_taskmgr = args.iter().any(|a| a == "--unset-taskmgr");
+    let flag_reconnect_taskmgr = args.iter().any(|a| a == "--reconnect-taskmgr");
+    let flag_restore_taskmgr_only = args.iter().any(|a| a == "--restore-taskmgr-only");
     let is_handoff = flag_elevate_setup
         || flag_elevate_only
         || flag_disable_admin_boot
         || flag_remove_admin_boot
         || flag_set_taskmgr
-        || flag_unset_taskmgr;
+        || flag_unset_taskmgr
+        || flag_reconnect_taskmgr;
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    if flag_restore_taskmgr_only {
+        let _ = privileges::set_taskmgr_replaced(false);
+        unsafe { CoUninitialize() };
+        return;
     }
 
     if is_handoff {
@@ -1354,10 +1406,18 @@ fn main() {
         } else if flag_remove_admin_boot {
             let _ = privileges::remove_elevated_boot_task();
             privileges::set_standard_boot(false);
-        } else if flag_set_taskmgr {
-            let _ = privileges::set_taskmgr_replaced(true);
+        } else if flag_set_taskmgr || flag_reconnect_taskmgr {
+            if privileges::set_taskmgr_replaced(true) && flag_set_taskmgr {
+                let mut c = load_config();
+                c.monitor.replace_taskmgr = true;
+                save_config(&c);
+            }
         } else if flag_unset_taskmgr {
-            let _ = privileges::set_taskmgr_replaced(false);
+            if privileges::set_taskmgr_replaced(false) {
+                let mut c = load_config();
+                c.monitor.replace_taskmgr = false;
+                save_config(&c);
+            }
         }
         close_previous_instance_and_wait();
     }
@@ -1412,13 +1472,41 @@ fn main() {
     }
 
     reset_log();
-    let cfg = load_config();
+    let mut cfg = load_config();
     let theme = cfg.theme.resolve();
+
+    // If Task Manager replacement is enabled in config and we started non-elevated,
+    // seamlessly reconnect via elevated logon task (zero UAC) or one-time UAC prompt.
+    if !is_handoff
+        && !flag_files
+        && !flag_monitor
+        && cfg.monitor.replace_taskmgr
+        && !privileges::is_process_elevated()
+        && !privileges::is_taskmgr_replaced()
+    {
+        if privileges::run_elevated_task_if_available() {
+            unsafe { CoUninitialize() };
+            return;
+        }
+        if privileges::request_uac_relaunch("--reconnect-taskmgr") {
+            unsafe { CoUninitialize() };
+            return;
+        }
+    }
+
     let mut sys = SystemStatus::query();
     if sys.is_elevated && cfg.monitor.replace_taskmgr && !sys.taskmgr_replaced {
         if privileges::set_taskmgr_replaced(true) {
             sys.taskmgr_replaced = true;
         }
+    }
+    if cfg.widgets.default_file_manager && !sys.files_default {
+        if privileges::set_files_default(true) {
+            sys.files_default = true;
+        }
+    } else if !cfg.widgets.default_file_manager && sys.files_default {
+        cfg.widgets.default_file_manager = true;
+        save_config(&cfg);
     }
 
     register_settings_class();
@@ -1482,6 +1570,7 @@ fn main() {
             WM_LP_OPEN_SETTINGS,
             WM_LP_OPEN_MONITOR,
             WM_LP_OPEN_LAUNCHER,
+            WM_LP_HANDOFF_EXIT,
         ] {
             let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
         }
@@ -1634,6 +1723,7 @@ fn main() {
         hook_min,
         dock_tick: 0,
         dev_notify,
+        handoff_exit: false,
     });
 
     state.redraw();
@@ -1667,7 +1757,7 @@ fn main() {
 
         if flag_monitor {
             let _ = PostMessageW(Some(hwnd), WM_LP_OPEN_MONITOR, WPARAM(0), LPARAM(0));
-        } else if flag_settings || is_handoff {
+        } else if flag_settings || (is_handoff && !flag_reconnect_taskmgr) {
             let _ = PostMessageW(Some(hwnd), WM_LP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
         }
 
