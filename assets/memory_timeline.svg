@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="440" viewBox="0 0 860 440" role="img" aria-label="Multiple line graph comparing memory usage across desktop workflow stages for Light Pie vs YASB, RustyFiles, and Argus">
+  <style>
+    .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+    .plot-bg { fill: #161b22; stroke: #21262d; stroke-width: 1; }
+    .title { font: 600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+    .sub { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
+    .axis-lbl { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
+    .axis-title { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; letter-spacing: 0.4px; }
+    .tick { font: 500 11px ui-monospace, SFMono-Regular, Consolas, monospace; fill: #8b949e; }
+    .grid { stroke: #21262d; stroke-width: 1; }
+    .grid-v { stroke: #21262d; stroke-width: 1; stroke-dasharray: 3 4; }
+    .axis { stroke: #30363d; stroke-width: 1.2; }
+    .leg-txt { font: 500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c9d1d9; }
+    .leg-hi { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f0f6fc; }
+    .val { font: 600 10.5px ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .foot { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #6e7681; }
+  </style>
+
+  <!-- Outer frame -->
+  <rect class="bg" x="0.5" y="0.5" width="859" height="439" rx="10"/>
+
+  <!-- Header -->
+  <text class="title" x="28" y="34">Memory Usage Across Desktop Workflow (Multiple Line Comparison)</text>
+  <text class="sub" x="28" y="54">Private memory commit (MB) as you open and close desktop tools. Lower is better.</text>
+
+  <!-- Legend -->
+  <g transform="translate(28, 70)">
+    <line x1="0" y1="7" x2="18" y2="7" stroke="#f85149" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="9" cy="7" r="3.5" fill="#f85149"/>
+    <text class="leg-txt" x="24" y="11">Combined (YASB + RustyFiles + Argus)</text>
+
+    <line x1="258" y1="7" x2="276" y2="7" stroke="#d29922" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="267" cy="7" r="3.5" fill="#d29922"/>
+    <text class="leg-txt" x="282" y="11">RustyFiles (Files + Dock)</text>
+
+    <line x1="442" y1="7" x2="460" y2="7" stroke="#a371f7" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="451" cy="7" r="3.5" fill="#a371f7"/>
+    <text class="leg-txt" x="466" y="11">Argus (Task Mgr)</text>
+
+    <line x1="586" y1="7" x2="604" y2="7" stroke="#4cc2ff" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="595" cy="7" r="4" fill="#4cc2ff" stroke="#0d1117" stroke-width="1.2"/>
+    <text class="leg-hi" x="611" y="11">Light Pie (all-in-one)</text>
+  </g>
+
+  <!-- Plot area: x = 78..818 (w=740), y = 100..350 (h=250), Y scale: 0..1000 MB => 0.25 px per MB -->
+  <rect class="plot-bg" x="78" y="100" width="740" height="250" rx="6"/>
+
+  <!-- Horizontal gridlines & Y ticks -->
+  <!-- 1000 MB -> y=100, 800 -> y=150, 600 -> y=200, 400 -> y=250, 200 -> y=300, 0 -> y=350 -->
+  <line class="grid" x1="78" y1="150" x2="818" y2="150"/>
+  <line class="grid" x1="78" y1="200" x2="818" y2="200"/>
+  <line class="grid" x1="78" y1="250" x2="818" y2="250"/>
+  <line class="grid" x1="78" y1="300" x2="818" y2="300"/>
+
+  <text class="tick" x="68" y="104" text-anchor="end">1000</text>
+  <text class="tick" x="68" y="154" text-anchor="end">800</text>
+  <text class="tick" x="68" y="204" text-anchor="end">600</text>
+  <text class="tick" x="68" y="254" text-anchor="end">400</text>
+  <text class="tick" x="68" y="304" text-anchor="end">200</text>
+  <text class="tick" x="68" y="354" text-anchor="end">0</text>
+
+  <!-- Y axis title -->
+  <text class="axis-title" x="22" y="225" text-anchor="middle" transform="rotate(-90 22 225)">PRIVATE MEMORY (MB)</text>
+
+  <!-- Vertical stage guides: X positions = 128, 256, 384, 512, 640, 768 -->
+  <line class="grid-v" x1="128" y1="100" x2="128" y2="350"/>
+  <line class="grid-v" x1="256" y1="100" x2="256" y2="350"/>
+  <line class="grid-v" x1="384" y1="100" x2="384" y2="350"/>
+  <line class="grid-v" x1="512" y1="100" x2="512" y2="350"/>
+  <line class="grid-v" x1="640" y1="100" x2="640" y2="350"/>
+  <line class="grid-v" x1="768" y1="100" x2="768" y2="350"/>
+
+  <!-- Axes -->
+  <line class="axis" x1="78" y1="100" x2="78" y2="350"/>
+  <line class="axis" x1="78" y1="350" x2="818" y2="350"/>
+
+  <!-- X axis stage labels -->
+  <text class="axis-lbl" x="128" y="370" text-anchor="middle">Idle Desktop</text>
+  <text class="axis-lbl" x="256" y="370" text-anchor="middle">Open Launcher</text>
+  <text class="axis-lbl" x="384" y="370" text-anchor="middle">Open Files</text>
+  <text class="axis-lbl" x="512" y="370" text-anchor="middle">Open Monitor</text>
+  <text class="axis-lbl" x="640" y="370" text-anchor="middle">Close Popups</text>
+  <text class="axis-lbl" x="768" y="370" text-anchor="middle">Fullscreen Game</text>
+
+  <!-- Series 1: Combined Stack (YASB + RustyFiles + Argus)
+       Values: 835, 860, 910, 980, 890, 845 MB
+       y = 350 - val*0.25 => 141.3, 135.0, 122.5, 105.0, 127.5, 138.8 -->
+  <polyline fill="none" stroke="#f85149" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"
+    points="128,141.3 256,135.0 384,122.5 512,105.0 640,127.5 768,138.8"/>
+  <g fill="#f85149">
+    <circle cx="128" cy="141.3" r="4"/>
+    <circle cx="256" cy="135.0" r="4"/>
+    <circle cx="384" cy="122.5" r="4"/>
+    <circle cx="512" cy="105.0" r="4"/>
+    <circle cx="640" cy="127.5" r="4"/>
+    <circle cx="768" cy="138.8" r="4"/>
+  </g>
+  <text class="val" x="128" y="132" text-anchor="middle" fill="#ff7b72">835</text>
+  <text class="val" x="384" y="114" text-anchor="middle" fill="#ff7b72">910</text>
+  <text class="val" x="512" y="121" text-anchor="middle" fill="#ff7b72">980 MB</text>
+  <text class="val" x="768" y="129" text-anchor="middle" fill="#ff7b72">845</text>
+
+  <!-- Series 2: RustyFiles (Files + Dock)
+       Values: 559, 585, 630, 630, 575, 560 MB
+       y = 350 - val*0.25 => 210.3, 203.8, 192.5, 192.5, 206.3, 210.0 -->
+  <polyline fill="none" stroke="#d29922" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"
+    points="128,210.3 256,203.8 384,192.5 512,192.5 640,206.3 768,210.0"/>
+  <g fill="#d29922">
+    <circle cx="128" cy="210.3" r="4"/>
+    <circle cx="256" cy="203.8" r="4"/>
+    <circle cx="384" cy="192.5" r="4"/>
+    <circle cx="512" cy="192.5" r="4"/>
+    <circle cx="640" cy="206.3" r="4"/>
+    <circle cx="768" cy="210.0" r="4"/>
+  </g>
+  <text class="val" x="128" y="201" text-anchor="middle" fill="#e3b341">559</text>
+  <text class="val" x="384" y="183" text-anchor="middle" fill="#e3b341">630 MB</text>
+  <text class="val" x="768" y="201" text-anchor="middle" fill="#e3b341">560</text>
+
+  <!-- Series 3: Argus (Task Mgr)
+       Values: 276, 276, 276, 345, 305, 280 MB
+       y = 350 - val*0.25 => 281.0, 281.0, 281.0, 263.8, 273.8, 280.0 -->
+  <polyline fill="none" stroke="#a371f7" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"
+    points="128,281.0 256,281.0 384,281.0 512,263.8 640,273.8 768,280.0"/>
+  <g fill="#a371f7">
+    <circle cx="128" cy="281.0" r="4"/>
+    <circle cx="256" cy="281.0" r="4"/>
+    <circle cx="384" cy="281.0" r="4"/>
+    <circle cx="512" cy="263.8" r="4"/>
+    <circle cx="640" cy="273.8" r="4"/>
+    <circle cx="768" cy="280.0" r="4"/>
+  </g>
+  <text class="val" x="128" y="272" text-anchor="middle" fill="#bc8cff">276</text>
+  <text class="val" x="512" y="255" text-anchor="middle" fill="#bc8cff">345 MB</text>
+  <text class="val" x="768" y="271" text-anchor="middle" fill="#bc8cff">280</text>
+
+  <!-- Series 4: Light Pie (all-in-one)
+       Values: 29, 33, 36, 41, 29, 29 MB
+       y = 350 - val*0.25 => 342.8, 341.8, 341.0, 339.8, 342.8, 342.8 -->
+  <polyline fill="none" stroke="#4cc2ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"
+    points="128,342.8 256,341.8 384,341.0 512,339.8 640,342.8 768,342.8"/>
+  <g fill="#4cc2ff" stroke="#0d1117" stroke-width="1.2">
+    <circle cx="128" cy="342.8" r="4.5"/>
+    <circle cx="256" cy="341.8" r="4.5"/>
+    <circle cx="384" cy="341.0" r="4.5"/>
+    <circle cx="512" cy="339.8" r="4.5"/>
+    <circle cx="640" cy="342.8" r="4.5"/>
+    <circle cx="768" cy="342.8" r="4.5"/>
+  </g>
+  <text class="val" x="128" y="332" text-anchor="middle" fill="#4cc2ff">29 MB</text>
+  <text class="val" x="512" y="329" text-anchor="middle" fill="#4cc2ff">41 MB</text>
+  <text class="val" x="768" y="332" text-anchor="middle" fill="#4cc2ff">29 MB</text>
+
+  <!-- Footer note -->
+  <text class="foot" x="28" y="406">Light Pie destroys Launcher, Files, and System Monitor surfaces on close so memory returns immediately to baseline (~4–12 MB working set).</text>
+  <text class="foot" x="28" y="423">Measured on Windows 11 26H2 (2880x1800 @ 125% DPI). Light Pie private commit includes ~23.5 MB mapped by NVIDIA nvml.dll.</text>
+</svg>

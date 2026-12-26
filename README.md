@@ -91,6 +91,8 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 
 ![Resource usage comparison](assets/benchmarks.svg)
 
+![Memory usage across desktop workflow](assets/memory_timeline.svg)
+
 | Metric | Light Pie (all-in-one) | Argus | RustyFiles (Files + Dock) | Combined (YASB + RustyFiles + Argus) |
 | --- | --- | --- | --- | --- |
 | Working set (idle) | 4.0 MB | 85.5 MB | 80.1 MB | ~245 MB |
