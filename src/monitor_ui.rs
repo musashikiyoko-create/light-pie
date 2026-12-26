@@ -32,6 +32,7 @@ use crate::canvas::{Canvas, make_font};
 use crate::config::{MonitorConfig, Rgba};
 use crate::privileges::is_process_elevated;
 use crate::sysmon::{self, HardwareSnapshot, ProcessEntry};
+use crate::widgets::actions;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WIDGET_CLASS: PCWSTR = w!("LightPieMonitorWidgetClass");
@@ -41,9 +42,10 @@ pub const SYSMON_CLASS: PCWSTR = w!("LightPieSystemMonitorClass");
 const WIDGET_W: f32 = 286.0;
 const WIDGET_H: f32 = 46.0;
 
-// Exact Argus main monitor window dimensions (ref_argus_0.png)
-const MON_W: f32 = 900.0;
-const MON_H: f32 = 600.0;
+// Argus main monitor window dimensions (with clean 154px left hardware rail)
+const MON_W: f32 = 980.0;
+const MON_H: f32 = 620.0;
+const MON_RAIL_W: f32 = 154.0;
 const MON_TITLE_H: f32 = 38.0;
 const MON_STRIP_H: f32 = 72.0;
 const MON_HDR_H: f32 = 36.0;
@@ -51,9 +53,20 @@ const MON_STATUS_H: f32 = 28.0;
 const ROW_H: f32 = 27.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MonTab {
+    Processes,
+    Processor,
+    Memory,
+    Gpu,
+    Storage,
+    Network,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SortBy {
     Memory,
     Cpu,
+    Disk,
     Name,
 }
 
@@ -61,10 +74,12 @@ enum SortBy {
 enum MonHit {
     Close,
     OpenSettings,
+    Tab(MonTab),
     Sort(SortBy),
     ClearSearch,
     Row(u32),
     EndSelected,
+    OpenSelectedLocation,
 }
 
 #[derive(Clone, Copy)]
@@ -688,6 +703,7 @@ unsafe extern "system" fn widget_wndproc(
 
 struct MonFonts {
     title: HFONT,
+    heading: HFONT,
     metric_num: HFONT,
     ui_reg: HFONT,
     ui_med: HFONT,
@@ -701,6 +717,7 @@ impl MonFonts {
         let s = dpi.max(96) as f32 / 96.0;
         Self {
             title: make_font("Segoe UI Variable Text", 12.5, s, FW_MEDIUM.0 as i32),
+            heading: make_font("Segoe UI Variable Display Semibold", 16.0, s, FW_SEMIBOLD.0 as i32),
             metric_num: make_font("Segoe UI Variable Display", 22.0, s, FW_LIGHT.0 as i32),
             ui_reg: make_font("Segoe UI Variable Text", 12.0, s, FW_NORMAL.0 as i32),
             ui_med: make_font("Segoe UI Variable Text", 12.0, s, FW_MEDIUM.0 as i32),
@@ -716,6 +733,7 @@ impl Drop for MonFonts {
         unsafe {
             for f in [
                 self.title,
+                self.heading,
                 self.metric_num,
                 self.ui_reg,
                 self.ui_med,
@@ -742,6 +760,7 @@ struct SysMonState {
     fonts: MonFonts,
     snap: HardwareSnapshot,
     processes: Vec<ProcessEntry>,
+    tab: MonTab,
     sort_by: SortBy,
     search: String,
     scroll_row: usize,
@@ -827,6 +846,7 @@ pub fn open_or_focus_system_monitor(
         fonts: MonFonts::create(dpi),
         snap: snap.clone(),
         processes,
+        tab: MonTab::Processes,
         sort_by: SortBy::Memory,
         search: String::new(),
         scroll_row: 0,
@@ -923,6 +943,16 @@ impl SysMonState {
             SortBy::Cpu => list.sort_by(|a, b| {
                 b.cpu_pct
                     .partial_cmp(&a.cpu_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.mem_mb
+                            .partial_cmp(&a.mem_mb)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            }),
+            SortBy::Disk => list.sort_by(|a, b| {
+                b.io_kbs
+                    .partial_cmp(&a.io_kbs)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| {
                         b.mem_mb
@@ -1107,29 +1137,298 @@ impl SysMonState {
             b: MON_TITLE_H,
         });
 
-        // --- Flat Top Metric Strip (ONE seamless horizontal strip, NO SaaS bento cards) ---
-        let strip_y = MON_TITLE_H + 1.0;
+        // --- Left Navigation Rail (154px, exact Argus matte sidebar) ---
+        let body_t = MON_TITLE_H + 1.0;
+        let status_y = MON_H - MON_STATUS_H;
+        let bg_rail = Rgba::from_u32(0x141416FF);
+        self.canvas
+            .fill_rect(0.0, body_t, MON_RAIL_W, status_y, bg_rail, scale);
+        self.canvas
+            .fill_rect(MON_RAIL_W, body_t, MON_RAIL_W + 1.0, status_y, line, scale);
+
+        let net_rate_short = format_rate_short(self.snap.net_down_kbs + self.snap.net_up_kbs);
+        let disk_rate_short = if self.snap.disk_read_mbs + self.snap.disk_write_mbs >= 0.1 {
+            format!("{:.1} MB/s", self.snap.disk_read_mbs + self.snap.disk_write_mbs)
+        } else {
+            format!("{} drv", self.snap.disks.len().max(1))
+        };
+        let gpu_short = if self.snap.gpu_available {
+            format!("{:.0}%", self.snap.gpu_pct)
+        } else {
+            "--".to_string()
+        };
+
+        let rail_items: [(MonTab, &str, &str, String); 6] = [
+            (MonTab::Processes, "\u{E71D}", "Processes", format!("{}", self.processes.len())),
+            (MonTab::Processor, "\u{E950}", "Processor", format!("{:.0}%", self.snap.cpu_pct)),
+            (MonTab::Memory, "\u{E964}", "Memory", format!("{:.0}%", self.snap.ram_pct)),
+            (MonTab::Gpu, "\u{E7F4}", "GPU", gpu_short),
+            (MonTab::Storage, "\u{EDA2}", "Storage", disk_rate_short),
+            (MonTab::Network, "\u{E968}", "Network", net_rate_short),
+        ];
+
+        let mut ry_nav = body_t + 10.0;
+        for (tab_id, icon, label, stat) in &rail_items {
+            let active = self.tab == *tab_id;
+            let hit = MonHit::Tab(*tab_id);
+            let l = 8.0;
+            let r = MON_RAIL_W - 8.0;
+            let h = 34.0;
+            if active {
+                self.canvas
+                    .fill_rounded_rect(l, ry_nav, r, ry_nav + h, 5.0, bg_sel, scale);
+            } else if self.hovered == Some(hit) {
+                self.canvas
+                    .fill_rounded_rect(l, ry_nav, r, ry_nav + h, 5.0, bg_hover, scale);
+            }
+            self.canvas.draw_text(
+                icon,
+                self.fonts.icon_sm,
+                l + 8.0,
+                ry_nav,
+                16.0,
+                h,
+                if active { text } else { muted },
+                true,
+                false,
+                scale,
+            );
+            self.canvas.draw_text(
+                label,
+                if active { self.fonts.ui_med } else { self.fonts.ui_reg },
+                l + 28.0,
+                ry_nav,
+                68.0,
+                h,
+                if active { text } else { muted },
+                false,
+                true,
+                scale,
+            );
+            let sw_stat = self.canvas.measure_text(stat, self.fonts.ui_xs, scale);
+            self.canvas.draw_text(
+                stat,
+                self.fonts.ui_xs,
+                r - sw_stat - 8.0,
+                ry_nav,
+                sw_stat + 4.0,
+                h,
+                if active { muted } else { dim },
+                false,
+                false,
+                scale,
+            );
+            self.hitboxes.push(HitBox {
+                id: hit,
+                l,
+                t: ry_nav,
+                r,
+                b: ry_nav + h,
+            });
+            ry_nav += h + 3.0;
+        }
+
+        // --- Main Content Pane (x = MON_RAIL_W + 1 .. MON_W) ---
+        let cx = MON_RAIL_W + 1.0;
+        let cw = MON_W - cx;
+
+        match self.tab {
+            MonTab::Processes => self.render_processes_view(
+                cx, cw, body_t, status_y, bg_hover, bg_sel, line, text, muted, dim, col_cpu,
+                col_mem, col_gpu, scale,
+            ),
+            MonTab::Processor => self.render_processor_view(
+                cx, cw, body_t, status_y, line, text, muted, dim, col_cpu, scale,
+            ),
+            MonTab::Memory => self.render_memory_view(
+                cx, cw, body_t, status_y, line, text, muted, dim, col_mem, scale,
+            ),
+            MonTab::Gpu => self.render_gpu_view(
+                cx, cw, body_t, status_y, line, text, muted, dim, col_gpu, scale,
+            ),
+            MonTab::Storage => self.render_storage_view(
+                cx, cw, body_t, status_y, line, text, muted, dim, col_cpu, scale,
+            ),
+            MonTab::Network => self.render_network_view(
+                cx, cw, body_t, status_y, line, text, muted, dim, col_cpu, col_gpu, scale,
+            ),
+        }
+
+        // --- Bottom Status Bar ---
+        self.canvas
+            .fill_rect(0.0, status_y, MON_W, MON_H, bg_bar, scale);
+        self.canvas
+            .fill_rect(0.0, status_y, MON_W, status_y + 1.0, line, scale);
+
+        let left_info = format!(
+            "{} processes    Up {}    Updates every 1 s",
+            self.processes.len(),
+            format_uptime(self.snap.uptime_secs)
+        );
+        self.canvas.draw_text(
+            &left_info,
+            self.fonts.ui_xs,
+            14.0,
+            status_y,
+            420.0,
+            MON_STATUS_H,
+            dim,
+            false,
+            false,
+            scale,
+        );
+
+        let mut right_x = MON_W - 14.0;
+        if self.is_elevated {
+            let adm = "Administrator";
+            let aw = self.canvas.measure_text(adm, self.fonts.ui_xs, scale);
+            right_x -= aw + 6.0;
+            self.canvas.draw_text(
+                adm,
+                self.fonts.ui_xs,
+                right_x,
+                status_y,
+                aw + 6.0,
+                MON_STATUS_H,
+                muted,
+                false,
+                false,
+                scale,
+            );
+            right_x -= 14.0;
+        }
+
+        if self.tab == MonTab::Processes {
+            let can_end = self.selected_pid.is_some();
+
+            // End task button
+            let end_w = 72.0;
+            let end_x = right_x - end_w;
+            let end_hov = can_end && self.hovered == Some(MonHit::EndSelected);
+            if can_end {
+                self.canvas.fill_rounded_rect(
+                    end_x,
+                    status_y + 4.0,
+                    end_x + end_w,
+                    MON_H - 4.0,
+                    4.0,
+                    if end_hov {
+                        Rgba::from_u32(0xC42B1CFF)
+                    } else {
+                        Rgba::from_u32(0x2E2E33FF)
+                    },
+                    scale,
+                );
+            }
+            self.canvas.draw_text(
+                "End task",
+                self.fonts.ui_xs,
+                end_x,
+                status_y,
+                end_w,
+                MON_STATUS_H,
+                if can_end { text } else { dim },
+                true,
+                false,
+                scale,
+            );
+            if can_end {
+                self.hitboxes.push(HitBox {
+                    id: MonHit::EndSelected,
+                    l: end_x,
+                    t: status_y + 2.0,
+                    r: end_x + end_w,
+                    b: MON_H - 2.0,
+                });
+            }
+
+            // Open location button
+            let loc_w = 92.0;
+            let loc_x = end_x - loc_w - 8.0;
+            if can_end {
+                let loc_hov = self.hovered == Some(MonHit::OpenSelectedLocation);
+                self.canvas.fill_rounded_rect(
+                    loc_x,
+                    status_y + 4.0,
+                    loc_x + loc_w,
+                    MON_H - 4.0,
+                    4.0,
+                    if loc_hov { bg_sel } else { bg_hover },
+                    scale,
+                );
+                self.canvas.draw_text(
+                    "Open location",
+                    self.fonts.ui_xs,
+                    loc_x,
+                    status_y,
+                    loc_w,
+                    MON_STATUS_H,
+                    text,
+                    true,
+                    false,
+                    scale,
+                );
+                self.hitboxes.push(HitBox {
+                    id: MonHit::OpenSelectedLocation,
+                    l: loc_x,
+                    t: status_y + 2.0,
+                    r: loc_x + loc_w,
+                    b: MON_H - 2.0,
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_processes_view(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        body_t: f32,
+        status_y: f32,
+        bg_hover: Rgba,
+        bg_sel: Rgba,
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        dim: Rgba,
+        col_cpu: Rgba,
+        col_mem: Rgba,
+        col_gpu: Rgba,
+        scale: f32,
+    ) {
+        // --- Flat Top Metric Strip (clickable lanes jump to Processor / Memory / GPU) ---
+        let strip_y = body_t;
         let strip_b = strip_y + MON_STRIP_H;
         self.canvas
-            .fill_rect(0.0, strip_y, MON_W, strip_b, Rgba::from_u32(0x1B1B1EFF), scale);
+            .fill_rect(cx, strip_y, cx + cw, strip_b, Rgba::from_u32(0x1B1B1EFF), scale);
         self.canvas
-            .fill_rect(0.0, strip_b, MON_W, strip_b + 1.0, line, scale);
+            .fill_rect(cx, strip_b, cx + cw, strip_b + 1.0, line, scale);
 
-        let col_w = MON_W / 3.0;
+        let col_w = cw / 3.0;
         self.canvas
-            .fill_rect(col_w, strip_y, col_w + 1.0, strip_b, line, scale);
+            .fill_rect(cx + col_w, strip_y, cx + col_w + 1.0, strip_b, line, scale);
         self.canvas
-            .fill_rect(col_w * 2.0, strip_y, col_w * 2.0 + 1.0, strip_b, line, scale);
+            .fill_rect(cx + col_w * 2.0, strip_y, cx + col_w * 2.0 + 1.0, strip_b, line, scale);
 
+        let cpu_sub = if self.snap.cpu_base_mhz > 0 {
+            format!(
+                "{:.2} GHz  {} cores",
+                self.snap.cpu_base_mhz as f32 / 1000.0,
+                self.snap.cpu_cores.len().max(1)
+            )
+        } else {
+            String::new()
+        };
         self.draw_metric_lane(
-            0.0,
+            cx,
             strip_y,
             col_w,
             MON_STRIP_H,
             "CPU",
             "100%",
             &format!("{:.0}%", self.snap.cpu_pct),
-            "",
+            &cpu_sub,
             &self.snap.cpu_hist.clone(),
             col_cpu,
             text,
@@ -1137,9 +1436,16 @@ impl SysMonState {
             dim,
             scale,
         );
+        self.hitboxes.push(HitBox {
+            id: MonHit::Tab(MonTab::Processor),
+            l: cx,
+            t: strip_y,
+            r: cx + col_w,
+            b: strip_b,
+        });
 
         self.draw_metric_lane(
-            col_w,
+            cx + col_w,
             strip_y,
             col_w,
             MON_STRIP_H,
@@ -1154,6 +1460,13 @@ impl SysMonState {
             dim,
             scale,
         );
+        self.hitboxes.push(HitBox {
+            id: MonHit::Tab(MonTab::Memory),
+            l: cx + col_w,
+            t: strip_y,
+            r: cx + col_w * 2.0,
+            b: strip_b,
+        });
 
         let (g_lbl, g_cap, g_val, g_sub) = if self.snap.gpu_available {
             let sub = if self.snap.gpu_watts > 0.5 {
@@ -1182,7 +1495,7 @@ impl SysMonState {
             ("GPU".into(), String::new(), "--".into(), String::new())
         };
         self.draw_metric_lane(
-            col_w * 2.0,
+            cx + col_w * 2.0,
             strip_y,
             col_w,
             MON_STRIP_H,
@@ -1197,19 +1510,27 @@ impl SysMonState {
             dim,
             scale,
         );
+        self.hitboxes.push(HitBox {
+            id: MonHit::Tab(MonTab::Gpu),
+            l: cx + col_w * 2.0,
+            t: strip_y,
+            r: cx + cw,
+            b: strip_b,
+        });
 
-        // --- Full-Bleed Process Table Header (Argus column totals above headers) ---
+        // --- Full-Bleed Process Table Header ---
         let hdr_y = strip_b + 1.0;
         let hdr_b = hdr_y + MON_HDR_H;
         self.canvas
-            .fill_rect(0.0, hdr_y, MON_W, hdr_b, Rgba::from_u32(0x1C1C1FFF), scale);
+            .fill_rect(cx, hdr_y, cx + cw, hdr_b, Rgba::from_u32(0x1C1C1FFF), scale);
         self.canvas
-            .fill_rect(0.0, hdr_b, MON_W, hdr_b + 1.0, line, scale);
+            .fill_rect(cx, hdr_b, cx + cw, hdr_b + 1.0, line, scale);
 
-        let col_name = 16.0;
-        let col_pid = 520.0;
-        let col_cpu_x = 610.0;
-        let col_mem_x = 730.0;
+        let col_name = cx + 16.0;
+        let col_pid = cx + 380.0;
+        let col_cpu_x = cx + 455.0;
+        let col_mem_x = cx + 565.0;
+        let col_disk_x = cx + 695.0;
 
         let proc_cnt_txt = format!("{} processes", self.processes.len());
         self.draw_col_header(
@@ -1217,11 +1538,7 @@ impl SysMonState {
             hdr_y,
             240.0,
             &proc_cnt_txt,
-            if self.sort_by == SortBy::Name {
-                "Name v"
-            } else {
-                "Name"
-            },
+            if self.sort_by == SortBy::Name { "Name v" } else { "Name" },
             SortBy::Name,
             text,
             muted,
@@ -1233,7 +1550,7 @@ impl SysMonState {
             self.fonts.ui_xs,
             col_pid,
             hdr_y + 18.0,
-            70.0,
+            65.0,
             16.0,
             muted,
             false,
@@ -1243,13 +1560,9 @@ impl SysMonState {
         self.draw_col_header(
             col_cpu_x,
             hdr_y,
-            110.0,
+            102.0,
             &format!("{:.0}%", self.snap.cpu_pct),
-            if self.sort_by == SortBy::Cpu {
-                "CPU v"
-            } else {
-                "CPU"
-            },
+            if self.sort_by == SortBy::Cpu { "CPU v" } else { "CPU" },
             SortBy::Cpu,
             text,
             muted,
@@ -1259,14 +1572,23 @@ impl SysMonState {
         self.draw_col_header(
             col_mem_x,
             hdr_y,
-            150.0,
+            122.0,
             &format!("{:.0}%", self.snap.ram_pct),
-            if self.sort_by == SortBy::Memory {
-                "Memory v"
-            } else {
-                "Memory"
-            },
+            if self.sort_by == SortBy::Memory { "Memory v" } else { "Memory" },
             SortBy::Memory,
+            text,
+            muted,
+            bg_hover,
+            scale,
+        );
+        let disk_tot = format!("{:.1} MB/s", self.snap.disk_read_mbs + self.snap.disk_write_mbs);
+        self.draw_col_header(
+            col_disk_x,
+            hdr_y,
+            115.0,
+            &disk_tot,
+            if self.sort_by == SortBy::Disk { "Disk v" } else { "Disk" },
+            SortBy::Disk,
             text,
             muted,
             bg_hover,
@@ -1275,7 +1597,6 @@ impl SysMonState {
 
         // --- Full-Bleed Dense Process Rows with Argus Warm Heatmap Shading ---
         let rows_top = hdr_b + 1.0;
-        let status_y = MON_H - MON_STATUS_H;
         let visible_rows = (((status_y - rows_top) / ROW_H).floor() as usize).max(1);
         let list = self.filtered_sorted();
         let max_scroll = list.len().saturating_sub(visible_rows);
@@ -1296,20 +1617,41 @@ impl SysMonState {
 
             if is_sel {
                 self.canvas
-                    .fill_rect(0.0, ry, MON_W - 8.0, ry + ROW_H, bg_sel, scale);
+                    .fill_rect(cx, ry, MON_W - 8.0, ry + ROW_H, bg_sel, scale);
             } else if is_hov {
                 self.canvas
-                    .fill_rect(0.0, ry, MON_W - 8.0, ry + ROW_H, bg_hover, scale);
+                    .fill_rect(cx, ry, MON_W - 8.0, ry + ROW_H, bg_hover, scale);
             }
 
-            // Argus warm ochre heatmap cell fills for active CPU and high Memory rows
             if let Some(heat) = cpu_heatmap_color(proc.cpu_pct) {
-                self.canvas
-                    .fill_rect(col_cpu_x - 6.0, ry + 1.0, col_mem_x - 8.0, ry + ROW_H - 1.0, heat, scale);
+                self.canvas.fill_rect(
+                    col_cpu_x - 6.0,
+                    ry + 1.0,
+                    col_mem_x - 8.0,
+                    ry + ROW_H - 1.0,
+                    heat,
+                    scale,
+                );
             }
             if let Some(heat) = mem_heatmap_color(proc.mem_mb) {
-                self.canvas
-                    .fill_rect(col_mem_x - 6.0, ry + 1.0, MON_W - 14.0, ry + ROW_H - 1.0, heat, scale);
+                self.canvas.fill_rect(
+                    col_mem_x - 6.0,
+                    ry + 1.0,
+                    col_disk_x - 8.0,
+                    ry + ROW_H - 1.0,
+                    heat,
+                    scale,
+                );
+            }
+            if proc.io_kbs >= 256.0 {
+                self.canvas.fill_rect(
+                    col_disk_x - 6.0,
+                    ry + 1.0,
+                    MON_W - 14.0,
+                    ry + ROW_H - 1.0,
+                    Rgba::from_u32(0x6E522834),
+                    scale,
+                );
             }
 
             self.canvas.draw_text(
@@ -1317,7 +1659,7 @@ impl SysMonState {
                 self.fonts.ui_reg,
                 col_name,
                 ry,
-                col_pid - col_name - 16.0,
+                col_pid - col_name - 14.0,
                 ROW_H,
                 text,
                 false,
@@ -1329,7 +1671,7 @@ impl SysMonState {
                 self.fonts.ui_sm,
                 col_pid,
                 ry,
-                80.0,
+                68.0,
                 ROW_H,
                 dim,
                 false,
@@ -1341,14 +1683,13 @@ impl SysMonState {
                 self.fonts.ui_reg,
                 col_cpu_x,
                 ry,
-                96.0,
+                92.0,
                 ROW_H,
                 if proc.cpu_pct >= 0.5 { text } else { muted },
                 false,
                 false,
                 scale,
             );
-
             let mem_txt = if proc.mem_mb >= 1024.0 {
                 format!("{:.2} GB", proc.mem_mb / 1024.0)
             } else {
@@ -1359,9 +1700,28 @@ impl SysMonState {
                 self.fonts.ui_reg,
                 col_mem_x,
                 ry,
-                140.0,
+                118.0,
                 ROW_H,
                 text,
+                false,
+                false,
+                scale,
+            );
+            let io_txt = if proc.io_kbs >= 1024.0 {
+                format!("{:.1} MB/s", proc.io_kbs / 1024.0)
+            } else if proc.io_kbs >= 1.0 {
+                format!("{:.0} KB/s", proc.io_kbs)
+            } else {
+                "0 KB/s".to_string()
+            };
+            self.canvas.draw_text(
+                &io_txt,
+                self.fonts.ui_sm,
+                col_disk_x,
+                ry,
+                110.0,
+                ROW_H,
+                if proc.io_kbs >= 64.0 { text } else { dim },
                 false,
                 false,
                 scale,
@@ -1369,14 +1729,13 @@ impl SysMonState {
 
             self.hitboxes.push(HitBox {
                 id: hit,
-                l: 0.0,
+                l: cx,
                 t: ry,
                 r: MON_W - 10.0,
                 b: ry + ROW_H,
             });
         }
 
-        // Scrollbar thumb
         if list.len() > visible_rows {
             let track_t = rows_top + 4.0;
             let track_h = (status_y - track_t - 4.0).max(20.0);
@@ -1393,87 +1752,875 @@ impl SysMonState {
                 scale,
             );
         }
+    }
 
-        // --- Bottom Status Bar (exact Argus ref_argus_0.png footer) ---
-        self.canvas
-            .fill_rect(0.0, status_y, MON_W, MON_H, bg_bar, scale);
-        self.canvas
-            .fill_rect(0.0, status_y, MON_W, status_y + 1.0, line, scale);
+    #[allow(clippy::too_many_arguments)]
+    fn render_processor_view(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        body_t: f32,
+        status_y: f32,
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        dim: Rgba,
+        col_cpu: Rgba,
+        scale: f32,
+    ) {
+        let pad = 22.0;
+        let x0 = cx + pad;
+        let w = cw - pad * 2.0;
+        let mut y = body_t + 16.0;
 
-        let left_info = format!("{} processes    Updates every 1 s", self.processes.len());
         self.canvas.draw_text(
-            &left_info,
-            self.fonts.ui_xs,
-            14.0,
-            status_y,
-            340.0,
-            MON_STATUS_H,
-            dim,
+            "Processor",
+            self.fonts.heading,
+            x0,
+            y,
+            200.0,
+            24.0,
+            text,
             false,
             false,
             scale,
         );
+        let cpu_name = self.snap.cpu_name.clone();
+        let nw = self.canvas.measure_text(&cpu_name, self.fonts.ui_sm, scale);
+        self.canvas.draw_text(
+            &cpu_name,
+            self.fonts.ui_sm,
+            x0 + w - nw.min(w - 140.0),
+            y + 4.0,
+            nw.min(w - 140.0) + 4.0,
+            18.0,
+            muted,
+            false,
+            true,
+            scale,
+        );
+        y += 34.0;
 
-        let mut right_x = MON_W - 14.0;
-        if self.is_elevated {
-            let adm = "Administrator";
-            let aw = self.canvas.measure_text(adm, self.fonts.ui_xs, scale);
-            right_x -= aw + 6.0;
+        // Large CPU utilization area chart
+        let graph_h = 132.0;
+        self.draw_chart_box(
+            x0,
+            y,
+            w,
+            graph_h,
+            &format!("{:.0}%", self.snap.cpu_pct),
+            "100%  (56 s)",
+            &self.snap.cpu_hist.clone(),
+            100.0,
+            col_cpu,
+            line,
+            text,
+            dim,
+            scale,
+        );
+        y += graph_h + 12.0;
+
+        // Live per-core utilization grid
+        let cores = self.snap.cpu_cores.clone();
+        let core_cnt = cores.len();
+        self.canvas.draw_text(
+            &format!("Logical processors ({core_cnt})"),
+            self.fonts.ui_xs,
+            x0,
+            y,
+            240.0,
+            16.0,
+            muted,
+            false,
+            false,
+            scale,
+        );
+        y += 18.0;
+
+        let stats_h = 116.0;
+        let avail_core_h = (status_y - stats_h - y - 18.0).max(56.0);
+        if core_cnt > 0 {
+            let cols = if core_cnt > 16 {
+                6
+            } else if core_cnt > 12 {
+                6
+            } else if core_cnt > 8 {
+                4
+            } else {
+                4
+            };
+            let rows = core_cnt.div_ceil(cols);
+            let gap = 6.0;
+            let cell_w = (w - gap * (cols - 1) as f32) / cols as f32;
+            let cell_h = ((avail_core_h - gap * (rows - 1) as f32) / rows as f32).clamp(26.0, 42.0);
+            for (i, &pct) in cores.iter().enumerate() {
+                let c = i % cols;
+                let r = i / cols;
+                let bx = x0 + c as f32 * (cell_w + gap);
+                let by = y + r as f32 * (cell_h + gap);
+                self.canvas.fill_rounded_rect(
+                    bx,
+                    by,
+                    bx + cell_w,
+                    by + cell_h,
+                    4.0,
+                    Rgba::from_u32(0x1E1E22FF),
+                    scale,
+                );
+                let fill_w = (cell_w - 2.0) * (pct / 100.0).clamp(0.0, 1.0);
+                if fill_w > 1.0 {
+                    self.canvas.fill_rounded_rect(
+                        bx + 1.0,
+                        by + cell_h - 4.0,
+                        bx + 1.0 + fill_w,
+                        by + cell_h - 1.0,
+                        1.5,
+                        col_cpu,
+                        scale,
+                    );
+                }
+                self.canvas.stroke_rounded_rect(
+                    bx,
+                    by,
+                    bx + cell_w,
+                    by + cell_h,
+                    4.0,
+                    1.0,
+                    line,
+                    scale,
+                );
+                self.canvas.draw_text(
+                    &format!("C{i}"),
+                    self.fonts.ui_xs,
+                    bx + 8.0,
+                    by + 2.0,
+                    36.0,
+                    cell_h - 6.0,
+                    dim,
+                    false,
+                    false,
+                    scale,
+                );
+                let ptxt = format!("{:.0}%", pct);
+                let pw = self.canvas.measure_text(&ptxt, self.fonts.ui_sm, scale);
+                self.canvas.draw_text(
+                    &ptxt,
+                    self.fonts.ui_sm,
+                    bx + cell_w - pw - 8.0,
+                    by + 2.0,
+                    pw + 4.0,
+                    cell_h - 6.0,
+                    if pct >= 50.0 { text } else { muted },
+                    false,
+                    false,
+                    scale,
+                );
+            }
+        }
+
+        // Bottom 6-stat telemetry grid
+        let sy = status_y - stats_h - 10.0;
+        let base_spd = if self.snap.cpu_base_mhz > 0 {
+            format!("{:.2} GHz", self.snap.cpu_base_mhz as f32 / 1000.0)
+        } else {
+            "--".into()
+        };
+        let stats = [
+            ("Utilization", format!("{:.1}%", self.snap.cpu_pct)),
+            ("Base speed", base_spd),
+            ("Logical cores", format!("{}", core_cnt.max(1))),
+            ("Processes", format!("{}", self.snap.process_count.max(self.processes.len() as u32))),
+            ("Threads", format!("{}", self.snap.thread_count)),
+            ("Handles", format!("{}", self.snap.handle_count)),
+        ];
+        self.draw_stat_grid(x0, sy, w, 3, &stats, line, text, muted, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_memory_view(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        body_t: f32,
+        _status_y: f32,
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        dim: Rgba,
+        col_mem: Rgba,
+        scale: f32,
+    ) {
+        let pad = 22.0;
+        let x0 = cx + pad;
+        let w = cw - pad * 2.0;
+        let mut y = body_t + 16.0;
+
+        self.canvas.draw_text(
+            "Memory",
+            self.fonts.heading,
+            x0,
+            y,
+            200.0,
+            24.0,
+            text,
+            false,
+            false,
+            scale,
+        );
+        let cap_txt = format!("{:.1} GB physical RAM", self.snap.ram_total_gb);
+        let nw = self.canvas.measure_text(&cap_txt, self.fonts.ui_sm, scale);
+        self.canvas.draw_text(
+            &cap_txt,
+            self.fonts.ui_sm,
+            x0 + w - nw,
+            y + 4.0,
+            nw + 4.0,
+            18.0,
+            muted,
+            false,
+            false,
+            scale,
+        );
+        y += 34.0;
+
+        let graph_h = 186.0;
+        self.draw_chart_box(
+            x0,
+            y,
+            w,
+            graph_h,
+            &format!("{:.1} / {:.1} GB ({:.0}%)", self.snap.ram_used_gb, self.snap.ram_total_gb, self.snap.ram_pct),
+            &format!("{:.1} GB", self.snap.ram_total_gb),
+            &self.snap.ram_hist.clone(),
+            100.0,
+            col_mem,
+            line,
+            text,
+            dim,
+            scale,
+        );
+        y += graph_h + 18.0;
+
+        // Memory composition bar
+        self.canvas.draw_text(
+            "Memory composition",
+            self.fonts.ui_xs,
+            x0,
+            y,
+            200.0,
+            16.0,
+            muted,
+            false,
+            false,
+            scale,
+        );
+        y += 22.0;
+
+        let bar_h = 18.0;
+        self.canvas.fill_rounded_rect(
+            x0,
+            y,
+            x0 + w,
+            y + bar_h,
+            4.0,
+            Rgba::from_u32(0x232328FF),
+            scale,
+        );
+        let tot = self.snap.ram_total_gb.max(0.1);
+        let used_w = (w * (self.snap.ram_used_gb / tot).clamp(0.0, 1.0)).max(2.0);
+        let cache_w = (w * (self.snap.cached_gb / tot).clamp(0.0, 1.0)).min((w - used_w).max(0.0));
+        self.canvas
+            .fill_rounded_rect(x0, y, x0 + used_w, y + bar_h, 4.0, col_mem, scale);
+        if cache_w > 2.0 {
+            self.canvas.fill_rect(
+                x0 + used_w,
+                y,
+                x0 + used_w + cache_w,
+                y + bar_h,
+                Rgba::from_u32(0x52527AFF),
+                scale,
+            );
+        }
+        self.canvas
+            .stroke_rounded_rect(x0, y, x0 + w, y + bar_h, 4.0, 1.0, line, scale);
+        y += bar_h + 24.0;
+
+        let stats = [
+            ("In use", format!("{:.2} GB ({:.0}%)", self.snap.ram_used_gb, self.snap.ram_pct)),
+            ("Available", format!("{:.2} GB", self.snap.ram_avail_gb)),
+            (
+                "Committed",
+                format!("{:.1} / {:.1} GB", self.snap.commit_used_gb, self.snap.commit_limit_gb),
+            ),
+            ("Cached", format!("{:.2} GB", self.snap.cached_gb)),
+            ("Paged pool", format!("{:.0} MB", self.snap.paged_pool_mb)),
+            ("Non-paged pool", format!("{:.0} MB", self.snap.nonpaged_pool_mb)),
+        ];
+        self.draw_stat_grid(x0, y, w, 3, &stats, line, text, muted, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_gpu_view(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        body_t: f32,
+        _status_y: f32,
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        dim: Rgba,
+        col_gpu: Rgba,
+        scale: f32,
+    ) {
+        let pad = 22.0;
+        let x0 = cx + pad;
+        let w = cw - pad * 2.0;
+        let mut y = body_t + 16.0;
+
+        self.canvas.draw_text(
+            "GPU",
+            self.fonts.heading,
+            x0,
+            y,
+            120.0,
+            24.0,
+            text,
+            false,
+            false,
+            scale,
+        );
+        let gname = if self.snap.gpu_available {
+            if !self.snap.gpu_driver.is_empty() {
+                format!("{}   Driver {}", self.snap.gpu_full_name, self.snap.gpu_driver)
+            } else {
+                self.snap.gpu_full_name.clone()
+            }
+        } else {
+            "No supported NVIDIA NVML GPU detected".to_string()
+        };
+        let nw = self.canvas.measure_text(&gname, self.fonts.ui_sm, scale);
+        self.canvas.draw_text(
+            &gname,
+            self.fonts.ui_sm,
+            x0 + w - nw.min(w - 90.0),
+            y + 4.0,
+            nw.min(w - 90.0) + 4.0,
+            18.0,
+            muted,
+            false,
+            true,
+            scale,
+        );
+        y += 34.0;
+
+        let graph_h = 178.0;
+        let gpu_big = if self.snap.gpu_available {
+            format!("{:.0}%", self.snap.gpu_pct)
+        } else {
+            "--".to_string()
+        };
+        self.draw_chart_box(
+            x0,
+            y,
+            w,
+            graph_h,
+            &gpu_big,
+            "100%  (56 s)",
+            &self.snap.gpu_hist.clone(),
+            100.0,
+            col_gpu,
+            line,
+            text,
+            dim,
+            scale,
+        );
+        y += graph_h + 18.0;
+
+        // Dedicated VRAM bar
+        let vram_pct = if self.snap.gpu_vram_total_gb > 0.05 {
+            (self.snap.gpu_vram_used_gb / self.snap.gpu_vram_total_gb * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        self.canvas.draw_text(
+            &format!(
+                "Dedicated VRAM    {:.2} / {:.1} GB ({:.0}%)",
+                self.snap.gpu_vram_used_gb, self.snap.gpu_vram_total_gb, vram_pct
+            ),
+            self.fonts.ui_xs,
+            x0,
+            y,
+            340.0,
+            16.0,
+            muted,
+            false,
+            false,
+            scale,
+        );
+        y += 22.0;
+
+        let bar_h = 14.0;
+        self.canvas.fill_rounded_rect(
+            x0,
+            y,
+            x0 + w,
+            y + bar_h,
+            4.0,
+            Rgba::from_u32(0x232328FF),
+            scale,
+        );
+        let fill_w = w * (vram_pct / 100.0);
+        if fill_w > 2.0 {
+            self.canvas
+                .fill_rounded_rect(x0, y, x0 + fill_w, y + bar_h, 4.0, col_gpu, scale);
+        }
+        self.canvas
+            .stroke_rounded_rect(x0, y, x0 + w, y + bar_h, 4.0, 1.0, line, scale);
+        y += bar_h + 22.0;
+
+        let pwr_str = if self.snap.gpu_power_limit_w > 1.0 {
+            format!("{:.1} / {:.0} W", self.snap.gpu_watts, self.snap.gpu_power_limit_w)
+        } else if self.snap.gpu_watts > 0.1 {
+            format!("{:.1} W", self.snap.gpu_watts)
+        } else {
+            "--".into()
+        };
+        let pcie_str = if self.snap.gpu_pcie_gen > 0 && self.snap.gpu_pcie_width > 0 {
+            format!("PCIe Gen {} x{}", self.snap.gpu_pcie_gen, self.snap.gpu_pcie_width)
+        } else {
+            "--".into()
+        };
+        let stats = [
+            ("Compute", format!("{:.0}%", self.snap.gpu_pct)),
+            ("Memory ctrl", format!("{}%", self.snap.gpu_mem_util_pct)),
+            ("Temperature", format!("{} °C", self.snap.gpu_temp_c)),
+            ("Power", pwr_str),
+            (
+                "Core clock",
+                if self.snap.gpu_clock_mhz > 0 {
+                    format!("{} MHz", self.snap.gpu_clock_mhz)
+                } else {
+                    "--".into()
+                },
+            ),
+            (
+                "Memory clock",
+                if self.snap.gpu_mem_clock_mhz > 0 {
+                    format!("{} MHz", self.snap.gpu_mem_clock_mhz)
+                } else {
+                    "--".into()
+                },
+            ),
+            ("VRAM used", format!("{:.2} GB", self.snap.gpu_vram_used_gb)),
+            ("Bus", pcie_str),
+        ];
+        self.draw_stat_grid(x0, y, w, 4, &stats, line, text, muted, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_storage_view(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        body_t: f32,
+        _status_y: f32,
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        dim: Rgba,
+        col_cpu: Rgba,
+        scale: f32,
+    ) {
+        let pad = 22.0;
+        let x0 = cx + pad;
+        let w = cw - pad * 2.0;
+        let mut y = body_t + 16.0;
+
+        self.canvas.draw_text(
+            "Storage",
+            self.fonts.heading,
+            x0,
+            y,
+            200.0,
+            24.0,
+            text,
+            false,
+            false,
+            scale,
+        );
+        let io_summary = format!(
+            "Read {:.1} MB/s    Write {:.1} MB/s",
+            self.snap.disk_read_mbs, self.snap.disk_write_mbs
+        );
+        let nw = self.canvas.measure_text(&io_summary, self.fonts.ui_sm, scale);
+        self.canvas.draw_text(
+            &io_summary,
+            self.fonts.ui_sm,
+            x0 + w - nw,
+            y + 4.0,
+            nw + 4.0,
+            18.0,
+            muted,
+            false,
+            false,
+            scale,
+        );
+        y += 34.0;
+
+        let max_io = self
+            .snap
+            .disk_hist
+            .iter()
+            .copied()
+            .fold(10.0f32, f32::max);
+        let graph_h = 156.0;
+        self.draw_chart_box(
+            x0,
+            y,
+            w,
+            graph_h,
+            &format!("{:.1} MB/s", self.snap.disk_read_mbs + self.snap.disk_write_mbs),
+            &format!("{:.0} MB/s", max_io),
+            &self.snap.disk_hist.clone(),
+            max_io,
+            col_cpu,
+            line,
+            text,
+            dim,
+            scale,
+        );
+        y += graph_h + 20.0;
+
+        self.canvas.draw_text(
+            "Drives",
+            self.fonts.ui_xs,
+            x0,
+            y,
+            140.0,
+            16.0,
+            muted,
+            false,
+            false,
+            scale,
+        );
+        y += 22.0;
+
+        let disks = self.snap.disks.clone();
+        for d in disks.iter().take(4) {
+            let card_h = 68.0;
+            self.canvas.fill_rounded_rect(
+                x0,
+                y,
+                x0 + w,
+                y + card_h,
+                6.0,
+                Rgba::from_u32(0x1E1E22FF),
+                scale,
+            );
+            self.canvas
+                .stroke_rounded_rect(x0, y, x0 + w, y + card_h, 6.0, 1.0, line, scale);
+
             self.canvas.draw_text(
-                adm,
+                &d.label,
+                self.fonts.ui_med,
+                x0 + 16.0,
+                y + 10.0,
+                280.0,
+                18.0,
+                text,
+                false,
+                true,
+                scale,
+            );
+            let cap = format!(
+                "{:.0} GB free of {:.0} GB ({:.0}% used)",
+                d.free_gb, d.total_gb, d.pct
+            );
+            let cw_txt = self.canvas.measure_text(&cap, self.fonts.ui_xs, scale);
+            self.canvas.draw_text(
+                &cap,
                 self.fonts.ui_xs,
-                right_x,
-                status_y,
-                aw + 6.0,
-                MON_STATUS_H,
+                x0 + w - cw_txt - 16.0,
+                y + 12.0,
+                cw_txt + 4.0,
+                16.0,
                 muted,
                 false,
                 false,
                 scale,
             );
-            right_x -= 14.0;
-        }
 
-        // Clean quiet End task action in footer (enabled when a process row is selected)
-        let end_w = 72.0;
-        let end_x = right_x - end_w;
-        let can_end = self.selected_pid.is_some();
-        let end_hov = can_end && self.hovered == Some(MonHit::EndSelected);
-        if can_end {
+            let bx = x0 + 16.0;
+            let bw = w - 32.0;
+            let by = y + 38.0;
             self.canvas.fill_rounded_rect(
-                end_x,
-                status_y + 4.0,
-                end_x + end_w,
-                MON_H - 4.0,
-                4.0,
-                if end_hov {
-                    Rgba::from_u32(0xC42B1CFF)
-                } else {
-                    Rgba::from_u32(0x2E2E33FF)
-                },
+                bx,
+                by,
+                bx + bw,
+                by + 10.0,
+                3.0,
+                Rgba::from_u32(0x2B2B30FF),
                 scale,
             );
+            let fw = bw * (d.pct / 100.0).clamp(0.0, 1.0);
+            let bar_col = if d.pct >= 90.0 {
+                Rgba::from_u32(0xE06C75FF)
+            } else {
+                col_cpu
+            };
+            if fw > 2.0 {
+                self.canvas
+                    .fill_rounded_rect(bx, by, bx + fw, by + 10.0, 3.0, bar_col, scale);
+            }
+            y += card_h + 10.0;
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_network_view(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        body_t: f32,
+        _status_y: f32,
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        dim: Rgba,
+        col_down: Rgba,
+        col_up: Rgba,
+        scale: f32,
+    ) {
+        let pad = 22.0;
+        let x0 = cx + pad;
+        let w = cw - pad * 2.0;
+        let mut y = body_t + 16.0;
+
         self.canvas.draw_text(
-            "End task",
-            self.fonts.ui_xs,
-            end_x,
-            status_y,
-            end_w,
-            MON_STATUS_H,
-            if can_end { text } else { dim },
-            true,
+            "Network",
+            self.fonts.heading,
+            x0,
+            y,
+            160.0,
+            24.0,
+            text,
+            false,
             false,
             scale,
         );
-        if can_end {
-            self.hitboxes.push(HitBox {
-                id: MonHit::EndSelected,
-                l: end_x,
-                t: status_y + 2.0,
-                r: end_x + end_w,
-                b: MON_H - 2.0,
-            });
+        let adp = if self.snap.net_adapter.is_empty() {
+            "No active physical adapter".to_string()
+        } else {
+            self.snap.net_adapter.clone()
+        };
+        let nw = self.canvas.measure_text(&adp, self.fonts.ui_sm, scale);
+        self.canvas.draw_text(
+            &adp,
+            self.fonts.ui_sm,
+            x0 + w - nw.min(w - 130.0),
+            y + 4.0,
+            nw.min(w - 130.0) + 4.0,
+            18.0,
+            muted,
+            false,
+            true,
+            scale,
+        );
+        y += 34.0;
+
+        let max_down = self
+            .snap
+            .net_down_hist
+            .iter()
+            .chain(self.snap.net_up_hist.iter())
+            .copied()
+            .fold(128.0f32, f32::max);
+
+        let graph_h = 200.0;
+        self.draw_chart_box(
+            x0,
+            y,
+            w,
+            graph_h,
+            &format!("Down {}", format_rate_short(self.snap.net_down_kbs)),
+            &format_rate_short(max_down),
+            &self.snap.net_down_hist.clone(),
+            max_down,
+            col_down,
+            line,
+            text,
+            dim,
+            scale,
+        );
+        // Overlay upload sparkline
+        self.canvas.draw_sparkline(
+            x0 + 2.0,
+            y + 44.0,
+            w - 4.0,
+            graph_h - 46.0,
+            &self.snap.net_up_hist.clone(),
+            max_down,
+            Rgba {
+                r: col_up.r,
+                g: col_up.g,
+                b: col_up.b,
+                a: 190,
+            },
+            scale,
+        );
+        y += graph_h + 22.0;
+
+        let link_str = if self.snap.net_link_mbps >= 1000 {
+            format!("{:.1} Gbps", self.snap.net_link_mbps as f32 / 1000.0)
+        } else if self.snap.net_link_mbps > 0 {
+            format!("{} Mbps", self.snap.net_link_mbps)
+        } else {
+            "--".into()
+        };
+        let stats = [
+            ("Download", format_rate_short(self.snap.net_down_kbs)),
+            ("Upload", format_rate_short(self.snap.net_up_kbs)),
+            ("Link speed", link_str),
+            ("Total received", format!("{:.2} GB", self.snap.net_rx_total_gb)),
+            ("Total sent", format!("{:.2} GB", self.snap.net_tx_total_gb)),
+        ];
+        self.draw_stat_grid(x0, y, w, 3, &stats, line, text, muted, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_chart_box(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        big: &str,
+        cap: &str,
+        hist: &[f32],
+        max_val: f32,
+        col: Rgba,
+        line: Rgba,
+        text: Rgba,
+        dim: Rgba,
+        scale: f32,
+    ) {
+        self.canvas.fill_rounded_rect(
+            x,
+            y,
+            x + w,
+            y + h,
+            6.0,
+            Rgba::from_u32(0x1B1B1EFF),
+            scale,
+        );
+        // Subtle horizontal 25/50/75% guide lines
+        for frac in [0.25f32, 0.50, 0.75] {
+            let gy = y + h * frac;
+            self.canvas.fill_rect(
+                x + 1.0,
+                gy,
+                x + w - 1.0,
+                gy + 1.0,
+                Rgba::from_u32(0xFFFFFF0A),
+                scale,
+            );
+        }
+        self.canvas.draw_sparkline(
+            x + 2.0,
+            y + 44.0,
+            w - 4.0,
+            h - 46.0,
+            hist,
+            max_val.max(1.0),
+            col,
+            scale,
+        );
+        self.canvas
+            .stroke_rounded_rect(x, y, x + w, y + h, 6.0, 1.0, line, scale);
+        self.canvas.draw_text(
+            big,
+            self.fonts.metric_num,
+            x + 16.0,
+            y + 10.0,
+            w - 140.0,
+            30.0,
+            text,
+            false,
+            true,
+            scale,
+        );
+        let cw = self.canvas.measure_text(cap, self.fonts.ui_xs, scale);
+        self.canvas.draw_text(
+            cap,
+            self.fonts.ui_xs,
+            x + w - cw - 14.0,
+            y + 14.0,
+            cw + 4.0,
+            16.0,
+            dim,
+            false,
+            false,
+            scale,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stat_grid(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        cols: usize,
+        items: &[(&str, String)],
+        line: Rgba,
+        text: Rgba,
+        muted: Rgba,
+        scale: f32,
+    ) {
+        let gap = 10.0;
+        let cell_w = (w - gap * (cols - 1) as f32) / cols as f32;
+        let cell_h = 52.0;
+        for (i, (lbl, val)) in items.iter().enumerate() {
+            let c = i % cols;
+            let r = i / cols;
+            let bx = x + c as f32 * (cell_w + gap);
+            let by = y + r as f32 * (cell_h + gap);
+            self.canvas.fill_rounded_rect(
+                bx,
+                by,
+                bx + cell_w,
+                by + cell_h,
+                5.0,
+                Rgba::from_u32(0x1E1E22FF),
+                scale,
+            );
+            self.canvas
+                .stroke_rounded_rect(bx, by, bx + cell_w, by + cell_h, 5.0, 1.0, line, scale);
+            self.canvas.draw_text(
+                lbl,
+                self.fonts.ui_xs,
+                bx + 12.0,
+                by + 7.0,
+                cell_w - 24.0,
+                14.0,
+                muted,
+                false,
+                true,
+                scale,
+            );
+            self.canvas.draw_text(
+                val,
+                self.fonts.ui_med,
+                bx + 12.0,
+                by + 24.0,
+                cell_w - 24.0,
+                20.0,
+                text,
+                false,
+                true,
+                scale,
+            );
         }
     }
 
@@ -1786,6 +2933,13 @@ unsafe extern "system" fn sysmon_wndproc(
                             LPARAM(0),
                         );
                     },
+                    MonHit::Tab(t) => {
+                        state.tab = t;
+                        state.render();
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
                     MonHit::Sort(sb) => {
                         state.sort_by = sb;
                         state.scroll_row = 0;
@@ -1814,6 +2968,16 @@ unsafe extern "system" fn sysmon_wndproc(
                             state.kill_pid(pid, hwnd);
                         }
                     }
+                    MonHit::OpenSelectedLocation => {
+                        if let Some(pid) = state.selected_pid
+                            && let Some(path) = sysmon::query_process_exe_path(pid)
+                        {
+                            actions::open_shell_target_with_args(
+                                "explorer.exe",
+                                &format!("/select,\"{path}\""),
+                            );
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -1834,6 +2998,7 @@ unsafe extern "system" fn sysmon_wndproc(
                 && !ch.is_control()
                 && state.search.len() < 40
             {
+                state.tab = MonTab::Processes;
                 state.search.push(ch);
                 state.scroll_row = 0;
                 state.render();
@@ -1922,6 +3087,27 @@ fn apply_window_chrome(hwnd: HWND, acrylic: bool, abgr: u32) {
     }
     if acrylic {
         apply_acrylic(hwnd, true, abgr);
+    }
+}
+
+fn format_uptime(secs: u64) -> String {
+    let d = secs / 86_400;
+    let h = (secs % 86_400) / 3600;
+    let m = (secs % 3600) / 60;
+    if d > 0 {
+        format!("{d}d {h:02}h {m:02}m")
+    } else {
+        format!("{h:02}h {m:02}m")
+    }
+}
+
+fn format_rate_short(kbs: f32) -> String {
+    if kbs >= 1024.0 {
+        format!("{:.1} MB/s", kbs / 1024.0)
+    } else if kbs >= 1.0 {
+        format!("{:.0} KB/s", kbs)
+    } else {
+        "0 KB/s".to_string()
     }
 }
 

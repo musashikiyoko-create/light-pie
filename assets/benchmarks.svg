@@ -28,7 +28,7 @@
   <text class="lbl-hi" x="40" y="122">Light Pie (all-in-one)</text>
   <rect class="track" x="176" y="111" width="144" height="14" rx="4"/>
   <rect class="bar-lp" x="176" y="111" width="7" height="14" rx="3"/>
-  <text class="val-hi" x="328" y="122">28.6 MB</text>
+  <text class="val-hi" x="328" y="122">28.5 MB</text>
 
   <text class="lbl" x="40" y="150">Argus (Task Mgr)</text>
   <rect class="track" x="176" y="139" width="144" height="14" rx="4"/>
@@ -47,7 +47,7 @@
   <text class="lbl-hi" x="436" y="122">Light Pie (all-in-one)</text>
   <rect class="track" x="572" y="111" width="144" height="14" rx="4"/>
   <rect class="bar-lp" x="572" y="111" width="6" height="14" rx="3"/>
-  <text class="val-hi" x="724" y="122">5.5 MB</text>
+  <text class="val-hi" x="724" y="122">4.0 MB</text>
 
   <text class="lbl" x="436" y="150">YASB (Python/Qt)</text>
   <rect class="track" x="572" y="139" width="144" height="14" rx="4"/>
@@ -66,7 +66,7 @@
   <text class="lbl-hi" x="40" y="260">Light Pie (single exe)</text>
   <rect class="track" x="220" y="249" width="490" height="14" rx="4"/>
   <rect class="bar-lp" x="220" y="249" width="6" height="14" rx="3"/>
-  <text class="val-hi" x="720" y="260">0.77 MB</text>
+  <text class="val-hi" x="720" y="260">0.81 MB</text>
 
   <text class="lbl" x="40" y="285">Argus (single exe)</text>
   <rect class="track" x="220" y="274" width="490" height="14" rx="4"/>

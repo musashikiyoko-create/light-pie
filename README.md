@@ -1,6 +1,6 @@
 # Light Pie
 
-A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, tabbed frosted file manager, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 780 KB executable.
+A lightweight Windows 11 desktop suite written in Rust: top status bar, floating magnifying dock with Start and Search launcher, tabbed frosted file manager, desktop hardware gauge strip, and `Ctrl+Shift+Esc` System Monitor in a single 812 KB executable.
 
 Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and GDI with no DirectX, Direct2D, DirectWrite, GPUI, or WebView2 dependencies.
 
@@ -14,7 +14,7 @@ Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and
 - **Floating dock & launcher**: Bottom-left Windows Start + Search pill island opening a custom frosted launcher (pinned apps, all Start Menu apps, recent files, live app/file search, inline math) paired with a centered full-pill dock featuring parabolic cursor magnification, launch bounce, and active window indicators.
 - **Files (`Win+E`)**: Built-in tabbed frosted-glass file manager with Quick Access, drive capacity bars, clickable breadcrumbs, sortable columns, live type-to-filter, Recycle Bin delete, and one-click Terminal launch. Destroys its window surface on close so it uses zero RAM when closed, with unified Light Pie Settings (no competing dock toggles).
 - **Desktop monitor strip**: Draggable compact 3-gauge vertical bar strip (`CPU | Memory | GPU`) that hides automatically during fullscreen games and videos.
-- **System Monitor (`Ctrl+Shift+Esc`)**: Optional Task Manager replacement with CPU, memory, and NVIDIA GPU (`nvml.dll`) live curves, search filter, sortable process table with heatmap shading, and quick process termination. Destroys its window surface on close so it uses zero RAM when closed.
+- **System Monitor (`Ctrl+Shift+Esc`)**: Optional Task Manager replacement with a 6-tab hardware rail (**Processes** with search, sortable CPU/Memory/Disk columns, heatmap shading, `End task`, and `Open location`; **Processor** with live per-core grid, base speed, threads, handles, and uptime; **Memory** with composition bar, commit, cache, and pools; **GPU** with NVML compute, VRAM bar, temp, power draw/limit, core/memory clocks, driver, and PCIe link; **Storage** with live I/O throughput and drive bars; **Network** with live download/upload curves and totals). Destroys its window surface on close so it uses zero RAM when closed.
 
 ![Light Pie Files](assets/files.png)
 
@@ -87,9 +87,9 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 
 | Metric | Light Pie (all-in-one) | Argus | RustyFiles (Files + Dock) | Combined (YASB + RustyFiles + Argus) |
 | --- | --- | --- | --- | --- |
-| Working set (idle) | 5.5 MB | 85.5 MB | 80.1 MB | ~245 MB |
-| Private memory (idle) | 28.6 MB* | 276 MB | 559 MB | ~835+ MB |
-| Executable / bundle | 780 KB | 60.8 MB | 94.1 MB | ~245 MB |
+| Working set (idle) | 4.0 MB | 85.5 MB | 80.1 MB | ~245 MB |
+| Private memory (idle) | 28.5 MB* | 276 MB | 559 MB | ~835+ MB |
+| Executable / bundle | 812 KB | 60.8 MB | 94.1 MB | ~245 MB |
 | Idle CPU (3-4s window) | 0.00% | ~0.5-1% | ~1-3% | ~2-4% |
 
 \*Includes ~23.5 MB mapped by NVIDIA `nvml.dll` when GPU sensors are present. Without NVML (or bar-only), Light Pie sits around ~4.4-6 MB private memory. Measured on Windows 11 26H2 (2880x1800 at 125% DPI).

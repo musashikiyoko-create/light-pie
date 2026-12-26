@@ -481,8 +481,9 @@ pub fn set_windows_taskbar_hidden(hide: bool) {
             } else {
                 set_tray_cloaked_alpha(tray, false);
                 apply_secondary_trays(false);
-                let restore_state = ORIG_TASKBAR_STATE.swap(-1, Ordering::Relaxed);
-                abd.lParam = LPARAM(if restore_state >= 0 { restore_state } else { 0 });
+                ORIG_TASKBAR_STATE.store(-1, Ordering::Relaxed);
+                // Always restore visible non-autohide taskbar cleanly so pieoff / quit never leaves a hidden taskbar
+                abd.lParam = LPARAM(0);
                 let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
                 LAST_HIDDEN_TRAY.store(0, Ordering::Relaxed);
             }

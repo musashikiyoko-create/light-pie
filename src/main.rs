@@ -1329,6 +1329,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag_settings = args.iter().any(|a| a == "--settings");
     let flag_monitor = args.iter().any(|a| a == "--monitor");
+    let flag_on = args.iter().any(|a| a == "--on");
     let flag_off = args.iter().any(|a| a == "--off");
     let files_arg_idx = args.iter().position(|a| a == "--files");
     let flag_files = files_arg_idx.is_some();
@@ -1377,10 +1378,33 @@ fn main() {
                 && !existing.0.is_null()
             {
                 let _ = PostMessageW(Some(existing), WM_LP_QUIT, WPARAM(0), LPARAM(0));
+                for _ in 0..40 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    let still = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
+                        .ok()
+                        .filter(|h| !h.0.is_null());
+                    if still.is_none() {
+                        break;
+                    }
+                }
             }
+            dock::set_windows_taskbar_hidden(false);
             CoUninitialize();
         }
         return;
+    }
+
+    if flag_on && !privileges::is_process_elevated() {
+        let already = unsafe {
+            FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
+                .ok()
+                .filter(|h| !h.0.is_null())
+                .is_some()
+        };
+        if !already && privileges::run_elevated_task_if_available() {
+            unsafe { CoUninitialize() };
+            return;
+        }
     }
 
     unsafe {
@@ -1435,7 +1459,12 @@ fn main() {
     reset_log();
     let cfg = load_config();
     let theme = cfg.theme.resolve();
-    let sys = SystemStatus::query();
+    let mut sys = SystemStatus::query();
+    if sys.is_elevated && cfg.monitor.replace_taskmgr && !sys.taskmgr_replaced {
+        if privileges::set_taskmgr_replaced(true) {
+            sys.taskmgr_replaced = true;
+        }
+    }
 
     register_settings_class();
     register_dock_classes();

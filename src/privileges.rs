@@ -1,7 +1,7 @@
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM};
 use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
@@ -12,7 +12,9 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
 use windows::core::PCWSTR;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -319,10 +321,23 @@ fn delete_reg_tree(root: HKEY, subkey: &str) {
     }
 }
 
-/// Ensures `pieon` and `pieoff` shortcuts exist in:
-/// 1. The Light Pie folder (`pieon.cmd` / `pieoff.cmd`) + User `PATH` (works in Win+R, PowerShell, CMD).
-/// 2. Start Menu (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Light Pie\pieon.lnk` and `pieoff.lnk`,
-///    works in Windows Start Search and Light Pie Launcher with zero console window).
+/// Runs the elevated logon scheduled task if configured, returning true on launch.
+pub fn run_elevated_task_if_available() -> bool {
+    if !has_elevated_boot_task() {
+        return false;
+    }
+    Command::new("schtasks.exe")
+        .args(["/Run", "/TN", ADMIN_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Ensures `pieon` and `pieoff` shortcuts work everywhere immediately:
+/// 1. `%LOCALAPPDATA%\Microsoft\WindowsApps\pieon.cmd` & `pieoff.cmd` (already in live Windows PATH -> works in Win+R & open terminals with zero reboot).
+/// 2. `pieon.cmd` & `pieoff.cmd` next to `lightpie.exe` + User `PATH` + `WM_SETTINGCHANGE("Environment")` broadcast.
+/// 3. Start Menu `pieon.lnk` and `pieoff.lnk` (works in Windows Start Search with zero console window).
 pub fn ensure_toggle_shortcuts() {
     let Ok(exe_path) = std::env::current_exe() else {
         return;
@@ -333,19 +348,29 @@ pub fn ensure_toggle_shortcuts() {
     };
     let dir_str = dir.display().to_string();
 
-    // 1. Write pieon.cmd & pieoff.cmd next to lightpie.exe
-    let pieon_cmd = dir.join("pieon.cmd");
-    let pieoff_cmd = dir.join("pieoff.cmd");
     let want_on = format!("@echo off\r\nstart \"\" \"{exe}\" --on\r\n");
-    let want_off = format!("@echo off\r\nstart \"\" \"{exe}\" --off\r\n");
-    if std::fs::read_to_string(&pieon_cmd).ok().as_deref() != Some(want_on.as_str()) {
-        let _ = std::fs::write(&pieon_cmd, &want_on);
-    }
-    if std::fs::read_to_string(&pieoff_cmd).ok().as_deref() != Some(want_off.as_str()) {
-        let _ = std::fs::write(&pieoff_cmd, &want_off);
+    let want_off = format!("@echo off\r\n\"{exe}\" --off\r\n");
+
+    let write_if_diff = |p: &std::path::Path, content: &str| {
+        if std::fs::read_to_string(p).ok().as_deref() != Some(content) {
+            let _ = std::fs::write(p, content);
+        }
+    };
+
+    // 1. Write pieon.cmd & pieoff.cmd next to lightpie.exe
+    write_if_diff(&dir.join("pieon.cmd"), &want_on);
+    write_if_diff(&dir.join("pieoff.cmd"), &want_off);
+
+    // 2. Also write into %LOCALAPPDATA%\Microsoft\WindowsApps (already in live Windows 11 PATH!)
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let winapps = std::path::PathBuf::from(local_app).join(r"Microsoft\WindowsApps");
+        if winapps.is_dir() {
+            write_if_diff(&winapps.join("pieon.cmd"), &want_on);
+            write_if_diff(&winapps.join("pieoff.cmd"), &want_off);
+        }
     }
 
-    // 2. Add Light Pie folder to HKCU\Environment\Path if not already present
+    // 3. Add Light Pie folder to HKCU\Environment\Path if not already present + broadcast WM_SETTINGCHANGE
     let cur_path = read_reg_string(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default();
     let already_in_path = cur_path
         .split(';')
@@ -358,10 +383,24 @@ pub fn ensure_toggle_shortcuts() {
         } else {
             format!("{cur_path};{dir_str}")
         };
-        let _ = write_reg_string(HKEY_CURRENT_USER, "Environment", "Path", &new_path);
+        if write_reg_string(HKEY_CURRENT_USER, "Environment", "Path", &new_path) {
+            let env_w = to_wide("Environment");
+            unsafe {
+                let mut _res = 0usize;
+                let _ = SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    WPARAM(0),
+                    LPARAM(env_w.as_ptr() as isize),
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    Some(&mut _res),
+                );
+            }
+        }
     }
 
-    // 3. Create Start Menu shortcuts pieon.lnk and pieoff.lnk if missing
+    // 4. Create Start Menu shortcuts pieon.lnk and pieoff.lnk
     if let Ok(appdata) = std::env::var("APPDATA") {
         let sm_dir = std::path::PathBuf::from(appdata)
             .join(r"Microsoft\Windows\Start Menu\Programs\Light Pie");

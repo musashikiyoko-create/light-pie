@@ -1176,6 +1176,12 @@ impl LauncherState {
             }
             return;
         }
+        if entry.path == "lightpie://on" {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
         if entry.path == "lightpie://off" {
             unsafe {
                 let _ = PostMessageW(
@@ -1470,6 +1476,28 @@ unsafe extern "system" fn launcher_wndproc(
 fn scan_installed_apps(pinned: &[AppEntry]) -> Vec<AppEntry> {
     let mut apps = pinned.to_vec();
     let mut seen: Vec<String> = apps.iter().map(|a| a.name.to_lowercase()).collect();
+
+    // Always include built-in Light Pie commands first so typing `pieoff`, `pieon`,
+    // `Task Manager`, `System Monitor`, or `Settings` works immediately.
+    for (name, path, kind) in [
+        ("pieoff", "lightpie://off", "Command"),
+        ("pieon", "lightpie://on", "Command"),
+        ("Task Manager", "lightpie://monitor", "Light Pie"),
+        ("System Monitor", "lightpie://monitor", "Light Pie"),
+        ("Light Pie Settings", "lightpie://settings", "Light Pie"),
+        ("Light Pie Files", "lightpie://files", "Light Pie"),
+    ] {
+        let lo = name.to_lowercase();
+        if !seen.contains(&lo) {
+            seen.push(lo);
+            apps.push(AppEntry {
+                name: name.to_string(),
+                path: path.to_string(),
+                args: String::new(),
+                kind,
+            });
+        }
+    }
 
     let mut roots = Vec::new();
     if let Ok(pd) = std::env::var("ProgramData") {
