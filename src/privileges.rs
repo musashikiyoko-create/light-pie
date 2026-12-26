@@ -1,9 +1,14 @@
+use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
@@ -11,11 +16,9 @@ use windows::Win32::System::Registry::{
     RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_SETTINGCHANGE,
-};
-use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{GUID, HRESULT, PCWSTR};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -321,107 +324,106 @@ fn delete_reg_tree(root: HKEY, subkey: &str) {
     }
 }
 
-/// Runs the elevated logon scheduled task if configured, returning true on launch.
-pub fn run_elevated_task_if_available() -> bool {
-    if !has_elevated_boot_task() {
-        return false;
-    }
-    Command::new("schtasks.exe")
-        .args(["/Run", "/TN", ADMIN_TASK_NAME])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+const CLSID_TASKBAND_PIN: GUID = GUID::from_u128(0x90AA3A4E_1CBA_4233_B8BB_535773D48449);
+const IID_IPINNED_LIST3: GUID = GUID::from_u128(0x0DD79AE2_D156_45D4_9EEB_3B549769E940);
+const PLMC_EXPLORER: i32 = 4;
+
+#[repr(C)]
+struct IPinnedList3Vtbl {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    enum_objects: *const c_void,
+    get_pinnable_info: *const c_void,
+    is_pinnable: *const c_void,
+    resolve: *const c_void,
+    legacy_modify: *const c_void,
+    get_change_count: *const c_void,
+    is_pinned: unsafe extern "system" fn(*mut c_void, *const c_void) -> HRESULT,
+    get_pinned_item: *const c_void,
+    get_app_id: *const c_void,
+    item_change_notify: *const c_void,
+    update_removed: *const c_void,
+    pin_shell_link: *const c_void,
+    get_pinned_for_app_id: *const c_void,
+    modify: unsafe extern "system" fn(*mut c_void, *const c_void, *const c_void, i32) -> HRESULT,
 }
 
-/// Ensures `pieon` and `pieoff` shortcuts work everywhere immediately:
-/// 1. `%LOCALAPPDATA%\Microsoft\WindowsApps\pieon.cmd` & `pieoff.cmd` (already in live Windows PATH -> works in Win+R & open terminals with zero reboot).
-/// 2. `pieon.cmd` & `pieoff.cmd` next to `lightpie.exe` + User `PATH` + `WM_SETTINGCHANGE("Environment")` broadcast.
-/// 3. Start Menu `pieon.lnk` and `pieoff.lnk` (works in Windows Start Search with zero console window).
-pub fn ensure_toggle_shortcuts() {
+#[repr(C)]
+struct RawComObject {
+    vtbl: *const IPinnedList3Vtbl,
+}
+
+/// Automatically pins `lightpie.exe` to the Windows 11 taskbar via `IPinnedList3`
+/// if it is not already pinned. Safe to call on a background STA thread at startup.
+pub fn ensure_pinned_to_taskbar() {
     let Ok(exe_path) = std::env::current_exe() else {
         return;
     };
-    let exe = exe_path.display().to_string();
-    let Some(dir) = exe_path.parent() else {
-        return;
-    };
-    let dir_str = dir.display().to_string();
+    let exe_str = exe_path.display().to_string();
 
-    let want_on = format!("@echo off\r\nstart \"\" \"{exe}\" --on\r\n");
-    let want_off = format!("@echo off\r\n\"{exe}\" --off\r\n");
-
-    let write_if_diff = |p: &std::path::Path, content: &str| {
-        if std::fs::read_to_string(p).ok().as_deref() != Some(content) {
-            let _ = std::fs::write(p, content);
-        }
-    };
-
-    // 1. Write pieon.cmd & pieoff.cmd next to lightpie.exe
-    write_if_diff(&dir.join("pieon.cmd"), &want_on);
-    write_if_diff(&dir.join("pieoff.cmd"), &want_off);
-
-    // 2. Also write into %LOCALAPPDATA%\Microsoft\WindowsApps (already in live Windows 11 PATH!)
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        let winapps = std::path::PathBuf::from(local_app).join(r"Microsoft\WindowsApps");
-        if winapps.is_dir() {
-            write_if_diff(&winapps.join("pieon.cmd"), &want_on);
-            write_if_diff(&winapps.join("pieoff.cmd"), &want_off);
+    // Fast path: check if Light Pie.lnk is already present in the User Pinned TaskBar folder
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let pinned_lnk = std::path::PathBuf::from(&appdata)
+            .join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Light Pie.lnk");
+        if pinned_lnk.exists() {
+            return;
         }
     }
 
-    // 3. Add Light Pie folder to HKCU\Environment\Path if not already present + broadcast WM_SETTINGCHANGE
-    let cur_path = read_reg_string(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default();
-    let already_in_path = cur_path
-        .split(';')
-        .any(|p| p.trim().trim_end_matches('\\').eq_ignore_ascii_case(dir_str.trim_end_matches('\\')));
-    if !already_in_path {
-        let new_path = if cur_path.trim().is_empty() {
-            dir_str.clone()
-        } else if cur_path.trim_end().ends_with(';') {
-            format!("{cur_path}{dir_str}")
+    // Create a clean Start Menu shortcut so the pinned taskbar item displays as "Light Pie"
+    let pin_target = if let Ok(appdata) = std::env::var("APPDATA") {
+        let sm_dir = std::path::PathBuf::from(appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs");
+        let lnk = sm_dir.join("Light Pie.lnk");
+        let esc = |s: &str| s.replace('\'', "''");
+        let ps = format!(
+            "$ws = New-Object -ComObject WScript.Shell; \
+             $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.IconLocation = '{},0'; $s.Description = 'Light Pie'; $s.Save();",
+            esc(&lnk.display().to_string()),
+            esc(&exe_str),
+            esc(&exe_str),
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if lnk.exists() {
+            lnk.display().to_string()
         } else {
-            format!("{cur_path};{dir_str}")
-        };
-        if write_reg_string(HKEY_CURRENT_USER, "Environment", "Path", &new_path) {
-            let env_w = to_wide("Environment");
-            unsafe {
-                let mut _res = 0usize;
-                let _ = SendMessageTimeoutW(
-                    HWND_BROADCAST,
-                    WM_SETTINGCHANGE,
-                    WPARAM(0),
-                    LPARAM(env_w.as_ptr() as isize),
-                    SMTO_ABORTIFHUNG,
-                    1000,
-                    Some(&mut _res),
-                );
+            exe_str
+        }
+    } else {
+        exe_str
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut raw_ptr: *mut c_void = std::ptr::null_mut();
+        let hr: windows::core::Result<windows::core::IUnknown> =
+            CoCreateInstance(&CLSID_TASKBAND_PIN, None, CLSCTX_INPROC_SERVER);
+        if let Ok(unk) = hr {
+            let obj = windows::core::Interface::as_raw(&unk) as *mut RawComObject;
+            let qi = ((*(*obj).vtbl).query_interface)(obj as *mut c_void, &IID_IPINNED_LIST3, &mut raw_ptr);
+            if qi.is_ok() && !raw_ptr.is_null() {
+                let pinned_list = raw_ptr as *mut RawComObject;
+                let wide = to_wide(&pin_target);
+                let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+                if !pidl.is_null() {
+                    let already = ((*(*pinned_list).vtbl).is_pinned)(raw_ptr, pidl as *const c_void);
+                    if already.0 != 0 {
+                        let _ = ((*(*pinned_list).vtbl).modify)(
+                            raw_ptr,
+                            std::ptr::null(),
+                            pidl as *const c_void,
+                            PLMC_EXPLORER,
+                        );
+                    }
+                    ILFree(Some(pidl));
+                }
+                ((*(*pinned_list).vtbl).release)(raw_ptr);
             }
         }
-    }
-
-    // 4. Create Start Menu shortcuts pieon.lnk and pieoff.lnk
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let sm_dir = std::path::PathBuf::from(appdata)
-            .join(r"Microsoft\Windows\Start Menu\Programs\Light Pie");
-        let on_lnk = sm_dir.join("pieon.lnk");
-        let off_lnk = sm_dir.join("pieoff.lnk");
-        if !on_lnk.exists() || !off_lnk.exists() {
-            let _ = std::fs::create_dir_all(&sm_dir);
-            let esc = |s: &str| s.replace('\'', "''");
-            let ps = format!(
-                "$ws = New-Object -ComObject WScript.Shell; \
-                 $s1 = $ws.CreateShortcut('{}'); $s1.TargetPath = '{}'; $s1.Arguments = '--on'; $s1.Description = 'Turn on Light Pie'; $s1.Save(); \
-                 $s2 = $ws.CreateShortcut('{}'); $s2.TargetPath = '{}'; $s2.Arguments = '--off'; $s2.Description = 'Turn off Light Pie'; $s2.Save();",
-                esc(&on_lnk.display().to_string()),
-                esc(&exe),
-                esc(&off_lnk.display().to_string()),
-                esc(&exe),
-            );
-            let _ = Command::new("powershell.exe")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
+        CoUninitialize();
     }
 }

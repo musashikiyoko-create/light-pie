@@ -33,7 +33,7 @@ Light Pie draws directly onto 32-bit premultiplied BGRA surfaces using Win32 and
 ### Option 1: Prebuilt executable (recommended)
 
 1. Download `lightpie.exe` from the [latest release](https://github.com/musashikiyoko-create/light-pie/releases/latest) and place it in any permanent folder (for example `C:\Tools\LightPie\`).
-2. Run `lightpie.exe`. On first run it starts with the top bar, bottom dock, Start/Search island, and desktop monitor strip enabled.
+2. Run `lightpie.exe`. On first run it creates a Start Menu shortcut (`Light Pie`), attempts to pin itself to the taskbar (on Windows 11 24H2+, Windows blocks silent programmatic taskbar pinning — right-click `Light Pie` in Start or `lightpie.exe` -> **Pin to taskbar** once), and starts with the top bar, bottom dock, Start/Search island, and desktop monitor strip enabled.
 3. Right-click empty space on the top bar or dock (or click the gear icon in the launcher / System Monitor) to open **Settings**:
    - **General**: Turn on **Start with Windows**, **Start elevated** (registers a logon task that skips UAC on sign-in), and **Default file manager (`Win+E`)** if you want Light Pie Files to replace Explorer / RustyFiles.
    - **Bar**: Adjust blur, bar height, and 24-hour clock.
@@ -128,12 +128,8 @@ Most Windows desktop customization stacks run separate Python/Qt, Electron, or G
 - **System Monitor (`Ctrl+Shift+Esc`)**: Type to filter by name or PID, click column headers (`Name`, `CPU`, `Memory`) to sort, click a row and press `Delete` or click **End task** (or right-click a row) to terminate.
 - **Fullscreen apps**: The bar, dock, left island, and desktop monitor strip hide automatically on `ABN_FULLSCREENAPP`, pause hardware polling while fullscreen, and restore when fullscreen exits.
 
-## CLI flags & quick toggle (`pieon` / `pieoff`)
+## CLI flags
 
-On first run, Light Pie registers `pieon` and `pieoff` shortcuts in your Start Menu and User `PATH`, so you can type `pieoff` or `pieon` in Windows Start Search, `Win+R`, PowerShell/CMD, or the Light Pie Launcher to toggle Light Pie off (restoring the stock Windows taskbar) or back on.
-
-- `lightpie.exe --on`: Start Light Pie (no-op if already running).
-- `lightpie.exe --off`: Cleanly close the running Light Pie instance and restore the Windows taskbar.
 - `lightpie.exe --files [path]`: Open or focus the built-in file manager (optionally at a folder path; used by the `Win+E` handler).
 - `lightpie.exe --settings`: Open or focus Settings in the running instance.
 - `lightpie.exe --monitor`: Open or focus System Monitor (used by the Task Manager IFEO hook).

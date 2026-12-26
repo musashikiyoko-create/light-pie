@@ -88,7 +88,6 @@ const WM_LP_OPEN_LAUNCHER: u32 = WM_APP + 14;
 const WM_LP_LAUNCHER_CLOSED: u32 = WM_APP + 15;
 const WM_LP_OPEN_FILES: u32 = WM_APP + 16;
 const WM_LP_FILES_CLOSED: u32 = WM_APP + 17;
-const WM_LP_QUIT: u32 = WM_APP + 18;
 const WM_POWERBROADCAST: u32 = 0x0218;
 
 const COPYDATA_OPEN_FILES: usize = 0x4C50_0001;
@@ -1145,13 +1144,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
 
-        WM_LP_QUIT => {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            LRESULT(0)
-        }
-
         WM_POWERBROADCAST => {
             if state.cfg.widgets.battery {
                 let bat = widgets::battery::query_battery();
@@ -1329,8 +1321,6 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag_settings = args.iter().any(|a| a == "--settings");
     let flag_monitor = args.iter().any(|a| a == "--monitor");
-    let flag_on = args.iter().any(|a| a == "--on");
-    let flag_off = args.iter().any(|a| a == "--off");
     let files_arg_idx = args.iter().position(|a| a == "--files");
     let flag_files = files_arg_idx.is_some();
     let files_initial_path: Option<PathBuf> = files_arg_idx
@@ -1372,41 +1362,6 @@ fn main() {
         close_previous_instance_and_wait();
     }
 
-    if flag_off {
-        unsafe {
-            if let Ok(existing) = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
-                && !existing.0.is_null()
-            {
-                let _ = PostMessageW(Some(existing), WM_LP_QUIT, WPARAM(0), LPARAM(0));
-                for _ in 0..40 {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                    let still = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
-                        .ok()
-                        .filter(|h| !h.0.is_null());
-                    if still.is_none() {
-                        break;
-                    }
-                }
-            }
-            dock::set_windows_taskbar_hidden(false);
-            CoUninitialize();
-        }
-        return;
-    }
-
-    if flag_on && !privileges::is_process_elevated() {
-        let already = unsafe {
-            FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
-                .ok()
-                .filter(|h| !h.0.is_null())
-                .is_some()
-        };
-        if !already && privileges::run_elevated_task_if_available() {
-            unsafe { CoUninitialize() };
-            return;
-        }
-    }
-
     unsafe {
         let existing_win = FindWindowW(w!("LightPieStatusBarClass"), w!("Light Pie"))
             .ok()
@@ -1446,7 +1401,7 @@ fn main() {
                     );
                 } else if flag_monitor {
                     let _ = PostMessageW(Some(existing), WM_LP_OPEN_MONITOR, WPARAM(0), LPARAM(0));
-                } else if flag_settings {
+                } else {
                     let _ = PostMessageW(Some(existing), WM_LP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
                 }
             }
@@ -1527,7 +1482,6 @@ fn main() {
             WM_LP_OPEN_SETTINGS,
             WM_LP_OPEN_MONITOR,
             WM_LP_OPEN_LAUNCHER,
-            WM_LP_QUIT,
         ] {
             let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
         }
@@ -1592,7 +1546,7 @@ fn main() {
     if cfg.widgets.battery {
         model.battery = widgets::battery::query_battery();
     }
-    std::thread::spawn(privileges::ensure_toggle_shortcuts);
+    std::thread::spawn(privileges::ensure_pinned_to_taskbar);
     if cfg.widgets.virtual_desktops {
         model.desktops = widgets::desktops::query_desktops();
     }
